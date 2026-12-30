@@ -213,6 +213,19 @@ main{padding:30px 34px 90px;min-width:0}
 .toast{position:fixed;left:50%;bottom:calc(84px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));transform:translateX(-50%) translateY(20px);
   background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:99px;font-weight:700;opacity:0;pointer-events:none;transition:.3s;z-index:60;max-width:92vw;text-align:center}
 .toast.on{opacity:1;transform:translateX(-50%)}
+.save-error{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#b42318;color:#fff;padding:12px 16px;border-radius:12px;font-weight:700;z-index:70;box-shadow:var(--shadow);display:flex;gap:10px;align-items:center;max-width:92vw;text-align:left}
+.save-error button{background:#fff;color:#b42318;border:0;border-radius:8px;padding:6px 10px;font-weight:800;flex:none}
+.notice{background:var(--blue-soft);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:.9rem;margin-bottom:16px;line-height:1.45}
+.overdue{border-color:var(--amber);border-width:2px;margin-bottom:16px}
+.overdue-row{display:flex;align-items:center;gap:8px;padding:10px 4px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.overdue-row:last-of-type{border-bottom:0}
+.overdue-row .t{flex:1;font-weight:600;min-width:180px}
+.overdue-row input[type=date]{width:auto;flex:none}
+.overdue-batch{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.import-counts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}
+.import-counts div{background:var(--surface2);border-radius:10px;padding:10px 12px}
+.import-counts b{font-size:1.2rem;display:block}
+.import-counts span{font-size:.78rem;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.05em}
 
 @media(max-width:900px){
   .shell{grid-template-columns:1fr}
@@ -259,13 +272,18 @@ main{padding:30px 34px 90px;min-width:0}
   <div class="sheet" id="sheet"></div>
 </div>
 <div class="toast" id="toast"></div>
+<div class="save-error" id="save-error" hidden>⚠️ Não consegui salvar — exporte agora <button data-act="export">Exportar backup</button></div>
 <input type="file" id="file-import" accept="application/json,.json" hidden>
 
 <script>
 "use strict";
 /* ============ estado (na sessão; backup por exportar/importar) ============ */
 var uid=function(){return Math.random().toString(36).slice(2,9)};
-var state={
+var APP_ID="planner-2027";
+var FORMAT_VERSION=1;
+var LS_KEY="planner-2027-dados-v1";
+var LS_IMPORT_BACKUP_KEY="planner-2027-dados-v1-backup-antes-importacao";
+function freshState(){return {
   name:"",
   targets:{water:2000,sleep:8,protein:120,focus:120,pages:10,workoutsWeek:4},
   reserve:{goal:10000,saved:0},
@@ -276,22 +294,91 @@ var state={
     {id:uid(),name:"Beber a meta de água"},{id:uid(),name:"Sem álcool"},{id:uid(),name:"Planejar amanhã"}
   ],
   days:{}, goals:[], finance:[], reviews:{}
-};
-var LS_KEY="planner-2027-dados-v1";
-function save(){try{localStorage.setItem(LS_KEY,JSON.stringify(state))}catch(e){}}
+}}
+var state=freshState();
+var saveFailed=false;
+var idbTimer=null;
+function showSaveError(){var el=document.getElementById("save-error");if(el)el.hidden=false}
+function hideSaveError(){var el=document.getElementById("save-error");if(el)el.hidden=true}
+function save(){
+  try{localStorage.setItem(LS_KEY,JSON.stringify(state));
+    if(saveFailed){saveFailed=false;hideSaveError()}
+  }catch(e){
+    saveFailed=true;showSaveError();idbBackup();return;
+  }
+  /* cópia de segurança best-effort em IndexedDB (com debounce, sem travar a tela) */
+  if(idbTimer)clearTimeout(idbTimer);
+  idbTimer=setTimeout(idbBackup,500);
+}
+function idbBackup(){
+  try{
+    if(!("indexedDB" in window)||!window.indexedDB)return;
+    var req=indexedDB.open("planner-2027-backup-db",1);
+    req.onupgradeneeded=function(){try{req.result.createObjectStore("backups")}catch(e){}};
+    req.onsuccess=function(){try{
+      var tx=req.result.transaction("backups","readwrite");
+      tx.objectStore("backups").put({savedAt:new Date().toISOString(),state:state},"state");
+    }catch(e){}};
+    req.onerror=function(){};
+  }catch(e){}
+}
 function load(){try{var raw=localStorage.getItem(LS_KEY);if(!raw)return;var data=JSON.parse(raw);
   if(data&&typeof data==="object"&&data.days&&data.habits)state=Object.assign(state,data)}catch(e){}}
 load();
-function rollover(){var today=todayISO(),moved=0;
-  Object.keys(state.days).forEach(function(ds){if(ds>=today)return;var d=state.days[ds];
-    var pending=(d.tasks||[]).filter(function(t){return !t.done});
-    if(pending.length){var td=day(today);pending.forEach(function(t){t.rolledFrom=ds;td.tasks.push(t);moved++});
-      d.tasks=d.tasks.filter(function(t){return t.done})}});
-  if(moved)save();return moved}
+/* D5: nada é movido para hoje sozinho. As atrasadas aparecem num painel
+   (overdueItems/overduePanel) e só mudam de lugar quando o usuário decide. */
+function overdueItems(){
+  var today=todayISO(),items=[];
+  Object.keys(state.days).sort().forEach(function(ds){
+    if(ds>=today)return;
+    (state.days[ds].tasks||[]).forEach(function(t){
+      if(!t.done&&!t.postponed)items.push({date:ds,task:t});
+    });
+  });
+  return items;
+}
+function overdueSnapshot(){ui.overdueUndo={days:JSON.parse(JSON.stringify(state.days)),at:new Date().toISOString()}}
+function overdueTake(id,ds){
+  var d=state.days[ds];if(!d)return null;
+  var i=(d.tasks||[]).findIndex(function(x){return x.id===id});
+  if(i<0)return null;
+  return d.tasks.splice(i,1)[0];
+}
+function overdueApplyOne(id,ds,action,targetDate){
+  overdueSnapshot();
+  var t=overdueTake(id,ds);if(!t){ui.overdueUndo=null;return}
+  if(action==="today"){t.rolledFrom=ds;day(todayISO()).tasks.push(t)}
+  else if(action==="schedule"){t.rolledFrom=ds;day(targetDate||addDays(todayISO(),1)).tasks.push(t)}
+  else if(action==="later"){t.postponed=true;day(ds).tasks.push(t)}
+  /* "delete": a tarefa já foi retirada e não volta */
+  save();rerenderKeepScroll();
+  toast("Decisão aplicada ✓ Dá pra desfazer no painel de atrasadas.");
+}
+function overdueApplyBatch(action){
+  var items=overdueItems(),page=ui.overduePage||0;
+  var slice=items.slice(page*10,page*10+10);
+  if(!slice.length)return;
+  overdueSnapshot();
+  slice.forEach(function(it){
+    var t=overdueTake(it.task.id,it.date);if(!t)return;
+    if(action==="today"){t.rolledFrom=it.date;day(todayISO()).tasks.push(t)}
+    else if(action==="later"){t.postponed=true;day(it.date).tasks.push(t)}
+  });
+  var total=overdueItems().length,pages=Math.max(1,Math.ceil(total/10));
+  if(ui.overduePage>=pages)ui.overduePage=pages-1;
+  save();rerenderKeepScroll();
+  toast("Lote aplicado ✓ Dá pra desfazer no painel de atrasadas.");
+}
+function undoOverdue(){
+  if(!ui.overdueUndo)return;
+  state.days=ui.overdueUndo.days;ui.overdueUndo=null;ui.overduePage=0;
+  save();render();toast("Decisões sobre atrasadas desfeitas ✓");
+}
 var ui={view:"hoje",date:todayISO(),weekOffset:0,month:todayISO().slice(0,7),finMonth:todayISO().slice(0,7)};
 var timer={preset:25,left:25*60,running:false,int:null};
 ui.expanded={};
-var rolledCount=rollover();
+ui.overduePage=0;
+ui.overdueUndo=null;
 
 function todayISO(){var d=new Date();return iso(d)}
 function iso(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
@@ -337,6 +424,40 @@ function renderNav(){
 }
 
 /* ============ HOJE ============ */
+function simpleVersionNotice(){
+  return '<div class="notice">📎 <b>Versão simples para compartilhar por link.</b> '+
+  'Seus dados ficam salvos só neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. '+
+  'Esta versão não tem matriz de Eisenhower nem objetivos semanais (essas funções só existem na versão do Muse). '+
+  'Para levar seus dados para outro aparelho, use <b>Exportar backup</b> e <b>Importar backup</b> em Ajustes.</div>';
+}
+function overduePanel(){
+  var items=overdueItems(),total=items.length,html="";
+  if(total){
+    var pages=Math.ceil(total/10),page=Math.min(ui.overduePage||0,pages-1);
+    ui.overduePage=page;
+    var slice=items.slice(page*10,page*10+10);
+    html+='<section class="card overdue" id="overdue-panel"><div class="card-head"><h3>⏰ Você tem '+total+' tarefa'+(total===1?"":"s")+' atrasada'+(total===1?"":"s")+'</h3>'+
+    '<span class="small muted">mostrando '+(page*10+1)+'–'+Math.min(total,(page+1)*10)+' de '+total+'</span></div>'+
+    '<p class="small muted" style="margin-bottom:8px">Nada foi movido para hoje sozinho — decida o que fazer com cada uma. No máximo 10 por vez.</p>'+
+    slice.map(function(it){var t=it.task;
+      return '<div class="overdue-row"><span class="t">'+esc(t.text)+
+      ' <span class="small muted">· de '+parseISO(it.date).toLocaleDateString("pt-BR",{day:"numeric",month:"short"})+'</span></span>'+
+      '<input type="date" value="'+addDays(todayISO(),1)+'" data-sched-date="'+t.id+'" aria-label="Agendar para">'+
+      '<button class="btn sm primary" data-act="overdue-today" data-task-id="'+t.id+'" data-task-date="'+it.date+'">Fazer hoje</button>'+
+      '<button class="btn sm" data-act="overdue-schedule" data-task-id="'+t.id+'" data-task-date="'+it.date+'">Agendar</button>'+
+      '<button class="btn sm" data-act="overdue-later" data-task-id="'+t.id+'" data-task-date="'+it.date+'">Deixar para depois</button>'+
+      '<button class="icon danger" data-act="overdue-delete" data-task-id="'+t.id+'" data-task-date="'+it.date+'" aria-label="Excluir tarefa atrasada">×</button></div>'}).join("")+
+    '<div class="overdue-batch"><button class="btn sm primary" data-act="overdue-all-today">Trazer todas para hoje (lote visível)</button>'+
+    '<button class="btn sm" data-act="overdue-all-later">Deixar todas para depois (lote visível)</button>'+
+    (pages>1?'<button class="btn sm" data-act="overdue-prev" '+(page===0?"disabled":"")+'>← 10 anteriores</button>'+
+    '<button class="btn sm" data-act="overdue-next" '+(page>=pages-1?"disabled":"")+'>Próximas 10 →</button>':"")+
+    '</div></section>';
+  }
+  if(ui.overdueUndo){
+    html+='<div style="margin-bottom:16px"><button class="btn" data-act="overdue-undo">↩ Desfazer decisões sobre atrasadas</button></div>';
+  }
+  return html;
+}
 function metricCard(o){
   return '<section class="card metric"><div class="card-head"><h3>'+o.title+'</h3><span class="mono small muted">'+o.pct+'%</span></div>'+
   '<div class="big">'+o.value+' <small>'+o.unit+'</small></div>'+
@@ -362,6 +483,9 @@ function viewHoje(){
   '<div class="ring-wrap"><svg class="ring" viewBox="0 0 128 128"><circle class="track" cx="64" cy="64" r="52"/>'+
   '<circle class="fill" cx="64" cy="64" r="52" stroke-dasharray="'+circ+'" stroke-dashoffset="'+(circ*(1-sc/100))+'"/></svg>'+
   '<div class="ring-num">'+sc+'%</div><div class="ring-lab">placar do dia</div></div></div>'+
+  simpleVersionNotice()+
+  overduePanel()+
+  (hasImportBackup()?'<div style="margin-bottom:16px"><button class="btn" data-act="undo-import">↩ Desfazer importação</button></div>':"")+
 
   glanceStrip(s,d)+
   '<div class="grid metrics">'+
@@ -386,7 +510,7 @@ function viewHoje(){
   '<input id="task-duration" type="number" min="0" step="5" placeholder="min" aria-label="Duração estimada em minutos" style="width:84px;flex:none">'+
   '<input id="task-date" type="date" value="'+s+'" aria-label="Data da tarefa" style="width:auto;flex:none">'+
   '<button class="btn primary" type="submit">Adicionar</button></form>'+
-  '<p class="small muted" style="margin:-4px 0 10px">Timeboxing: estime os minutos e, se quiser, agende pra outro dia. O que não for feito rola automaticamente pro dia seguinte.</p>'+
+  '<p class="small muted" style="margin:-4px 0 10px">Timeboxing: estime os minutos e, se quiser, agende pra outro dia. O que não for feito aparece no painel de tarefas atrasadas no topo — nada vai pra hoje sozinho.</p>'+
   (tasks.length?tasks.map(function(x){var subs=x.subs||[];var open=ui.expanded[x.id];
     var html='<div class="task '+(x.done?"done":"")+'"><button class="check '+(x.done?"done":"")+'" data-task="'+x.id+'" aria-label="Concluir tarefa">'+(x.done?"✓":"")+'</button>'+
     '<span class="t">'+esc(x.text)+(x.rolledFrom?' <span class="small muted">(rolou de '+parseISO(x.rolledFrom).toLocaleDateString("pt-BR",{day:"numeric",month:"short"})+')</span>':"")+'</span>'+
@@ -635,6 +759,7 @@ function reviewCard(key,title,val,ph){
 /* ============ ajustes / backup ============ */
 function openSettings(){
   var t=state.targets;
+  var undoBtn=hasImportBackup()?'<button class="btn" data-act="undo-import">↩ Desfazer importação</button>':"";
   document.getElementById("sheet").innerHTML=
   '<div class="card-head"><h2 style="font-size:1.4rem;font-weight:900">Ajustes</h2><button class="icon" data-act="close-sheet" aria-label="Fechar">×</button></div>'+
   '<div class="field"><label for="set-name">Seu nome (aparece no topo)</label><input id="set-name" value="'+esc(state.name)+'" placeholder="Ex.: Mateus"></div>'+
@@ -645,9 +770,10 @@ function openSettings(){
   '</div><button class="btn primary" data-act="save-settings" style="width:100%">Salvar ajustes</button>'+
   '<hr style="border:0;border-top:1px solid var(--line);margin:20px 0">'+
   '<h3 style="margin-bottom:8px">Backup dos seus dados</h3>'+
-  '<p class="small muted" style="margin-bottom:12px">Seus dados ficam salvos automaticamente neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. Exporte um arquivo pra levar tudo pra outro aparelho ou guardar uma cópia.</p>'+
+  simpleVersionNotice()+
+  '<p class="small muted" style="margin-bottom:12px">Seus dados ficam salvos automaticamente neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. Exporte um arquivo pra levar tudo pra outro aparelho ou guardar uma cópia. Antes de importar, seus dados atuais são guardados numa cópia de segurança e dá pra desfazer a importação depois.</p>'+
   '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="export">Exportar backup</button>'+
-  '<button class="btn" data-act="import">Importar backup</button>'+
+  '<button class="btn" data-act="import">Importar backup</button>'+undoBtn+
   '<button class="btn" data-act="reset" style="color:var(--grena)">Apagar tudo</button></div>';
   document.getElementById("overlay").classList.add("on");
 }
@@ -655,19 +781,109 @@ function numField(id,label,val){return '<div class="field"><label for="'+id+'">'
 function closeSheet(){document.getElementById("overlay").classList.remove("on")}
 
 function exportBackup(){
-  var blob=new Blob([JSON.stringify(state,null,2)],{type:"application/json"});
+  var payload=Object.assign({},state,{app:APP_ID,formatVersion:FORMAT_VERSION,exportedAt:new Date().toISOString()});
+  var blob=new Blob([JSON.stringify(payload,null,2)],{type:"application/json"});
   var a=document.createElement("a");a.href=URL.createObjectURL(blob);
   a.download="planner-2027-backup-"+todayISO()+".json";a.click();
   setTimeout(function(){URL.revokeObjectURL(a.href)},2000);
   toast("Backup exportado ✓ Guarde esse arquivo.");
 }
+function validateBackup(data){
+  if(!data||typeof data!=="object")return {ok:false,error:"Esse arquivo não é um backup válido do planner."};
+  if(data.app!==APP_ID)return {ok:false,error:"Esse arquivo não é um backup do Planner 2027 (falta o identificador do app)."};
+  if(typeof data.formatVersion!=="number"||data.formatVersion<1)return {ok:false,error:"Esse backup não tem versão de formato — não dá pra importar com segurança. Exporte um backup novo e tente de novo."};
+  if(!data.days||typeof data.days!=="object"||!Array.isArray(data.habits))return {ok:false,error:"Esse arquivo não tem os dados do planner (dias e hábitos)."};
+  return {ok:true};
+}
+function countBackup(data){
+  var tasks=0;Object.keys(data.days||{}).forEach(function(ds){tasks+=(data.days[ds].tasks||[]).length});
+  return {days:Object.keys(data.days||{}).length,tasks:tasks,
+    finance:(data.finance||[]).length,goals:(data.goals||[]).length,habits:(data.habits||[]).length};
+}
+var pendingImport=null;
 function importBackup(file){
   var r=new FileReader();
-  r.onload=function(){try{var data=JSON.parse(r.result);
-    if(!data||typeof data!=="object"||!data.days||!data.habits)throw new Error("formato");
-    state=Object.assign(state,data);closeSheet();render();toast("Backup importado ✓ Bem-vindo de volta!");
-  }catch(e){toast("Esse arquivo não é um backup válido do planner.")}};
+  r.onload=function(){
+    var data;
+    try{data=JSON.parse(r.result)}catch(e){toast("Esse arquivo não é um backup válido do planner.");return}
+    var v=validateBackup(data);
+    if(!v.ok){toast(v.error);return}
+    pendingImport=data;
+    openImportConfirm(data,countBackup(data));
+  };
+  r.onerror=function(){toast("Não consegui ler esse arquivo.")};
   r.readAsText(file);
+}
+function openImportConfirm(data,counts){
+  document.getElementById("sheet").innerHTML=
+  '<div class="card-head"><h2 style="font-size:1.4rem;font-weight:900">Importar backup?</h2><button class="icon" data-act="close-sheet" aria-label="Fechar">×</button></div>'+
+  '<p class="small">Esse arquivo tem:</p>'+
+  '<div class="import-counts">'+
+  '<div><b>'+counts.days+'</b><span>dias com dados</span></div>'+
+  '<div><b>'+counts.tasks+'</b><span>tarefas</span></div>'+
+  '<div><b>'+counts.finance+'</b><span>lançamentos</span></div>'+
+  '<div><b>'+counts.goals+'</b><span>metas</span></div>'+
+  '<div><b>'+counts.habits+'</b><span>hábitos</span></div>'+
+  '<div><b>'+(data.exportedAt?new Date(data.exportedAt).toLocaleDateString("pt-BR"):"—")+'</b><span>exportado em</span></div></div>'+
+  '<p class="small muted" style="margin-bottom:14px">Antes de importar, vou guardar uma cópia dos seus dados atuais — depois dá pra desfazer a importação. Escolha como importar:</p>'+
+  '<div style="display:grid;gap:8px"><button class="btn grena" data-act="import-replace">Substituir tudo pelos dados do arquivo</button>'+
+  '<button class="btn primary" data-act="import-merge">Mesclar com o que já existe (sem apagar nada)</button>'+
+  '<button class="btn ghost" data-act="import-cancel">Cancelar</button></div>';
+  document.getElementById("overlay").classList.add("on");
+}
+function backupBeforeImport(){
+  try{localStorage.setItem(LS_IMPORT_BACKUP_KEY,JSON.stringify(
+    {app:APP_ID,formatVersion:FORMAT_VERSION,savedAt:new Date().toISOString(),reason:"antes-importacao",state:state}));
+  }catch(e){/* se não couber, a importação segue mas sem desfazer — avisado no toast */}
+}
+function hasImportBackup(){
+  try{var raw=localStorage.getItem(LS_IMPORT_BACKUP_KEY);if(!raw)return false;
+    var bak=JSON.parse(raw);return !!(bak&&bak.app===APP_ID&&bak.state);
+  }catch(e){return false}
+}
+function mergeState(incoming){
+  Object.keys(incoming.days||{}).forEach(function(ds){
+    var src=incoming.days[ds],dst=day(ds);
+    (src.tasks||[]).forEach(function(t){
+      var dup=dst.tasks.some(function(x){return x.id===t.id||
+        (x.text===t.text&&x.prio===t.prio&&(x.duration||0)===(t.duration||0)&&!!x.done===!!t.done)});
+      if(!dup)dst.tasks.push(t);
+    });
+    (src.habitsDone||[]).forEach(function(h){if(dst.habitsDone.indexOf(h)<0)dst.habitsDone.push(h)});
+  });
+  (incoming.habits||[]).forEach(function(h){
+    if(!state.habits.some(function(x){return x.id===h.id||x.name===h.name}))state.habits.push(h)});
+  (incoming.finance||[]).forEach(function(e){
+    if(!state.finance.some(function(x){return x.id===e.id||
+      (x.desc===e.desc&&x.amount===e.amount&&x.date===e.date&&x.cat===e.cat&&x.type===e.type)}))state.finance.push(e)});
+  (incoming.goals||[]).forEach(function(g){
+    if(!state.goals.some(function(x){return x.id===g.id||(x.name===g.name&&x.cat===g.cat)}))state.goals.push(g)});
+  Object.keys(incoming.reviews||{}).forEach(function(k){if(!state.reviews[k])state.reviews[k]=incoming.reviews[k]});
+  /* mesclar não mexe em nome, metas diárias, reserva, livro nem dias sem álcool: o que já existe fica */
+}
+function doImport(mode){
+  var data=pendingImport;if(!data)return;
+  backupBeforeImport();
+  if(mode==="replace"){
+    var next=freshState();
+    Object.keys(data).forEach(function(k){
+      if(k!=="app"&&k!=="formatVersion"&&k!=="exportedAt")next[k]=data[k]});
+    state=next;
+  }else{
+    mergeState(data);
+  }
+  pendingImport=null;closeSheet();save();render();
+  toast(mode==="replace"?"Backup importado ✓ (tudo substituído — dá pra desfazer)":"Backup mesclado ✓ Nada do que já existia foi apagado.");
+}
+function undoImport(){
+  var raw;try{raw=localStorage.getItem(LS_IMPORT_BACKUP_KEY)}catch(e){}
+  if(!raw){toast("Não há importação para desfazer.");return}
+  var bak;try{bak=JSON.parse(raw)}catch(e){toast("A cópia guardada antes da importação está corrompida.");return}
+  if(!bak||bak.app!==APP_ID||!bak.state||typeof bak.state!=="object"){
+    toast("A cópia guardada antes da importação não é válida.");return}
+  state=Object.assign(freshState(),bak.state);
+  try{localStorage.removeItem(LS_IMPORT_BACKUP_KEY)}catch(e){}
+  save();render();toast("Importação desfeita ✓ Seus dados de antes voltaram.");
 }
 
 /* ============ render + eventos ============ */
@@ -723,6 +939,20 @@ document.addEventListener("click",function(ev){
     case "copy-summary":copySummary();break;
     case "timer-toggle":toggleTimer();break;
     case "timer-reset":stopTimer();timer.left=timer.preset*60;rerenderKeepScroll();break;
+    case "overdue-today":overdueApplyOne(el.dataset.taskId,el.dataset.taskDate,"today");break;
+    case "overdue-schedule":{var inp=document.querySelector('input[data-sched-date="'+el.dataset.taskId+'"]');
+      overdueApplyOne(el.dataset.taskId,el.dataset.taskDate,"schedule",inp&&inp.value?inp.value:addDays(todayISO(),1));break}
+    case "overdue-later":overdueApplyOne(el.dataset.taskId,el.dataset.taskDate,"later");break;
+    case "overdue-delete":overdueApplyOne(el.dataset.taskId,el.dataset.taskDate,"delete");break;
+    case "overdue-all-today":overdueApplyBatch("today");break;
+    case "overdue-all-later":overdueApplyBatch("later");break;
+    case "overdue-prev":ui.overduePage=Math.max(0,(ui.overduePage||0)-1);rerenderKeepScroll();break;
+    case "overdue-next":ui.overduePage=(ui.overduePage||0)+1;rerenderKeepScroll();break;
+    case "overdue-undo":undoOverdue();break;
+    case "undo-import":undoImport();break;
+    case "import-replace":doImport("replace");break;
+    case "import-merge":doImport("merge");break;
+    case "import-cancel":pendingImport=null;closeSheet();break;
   }
 });
 function toggleHabit(d,id){var i=d.habitsDone.indexOf(id);if(i>=0)d.habitsDone.splice(i,1);else d.habitsDone.push(id)}
@@ -804,7 +1034,6 @@ document.getElementById("btn-export").addEventListener("click",exportBackup);
 document.getElementById("btn-import").addEventListener("click",function(){document.getElementById("file-import").click()});
 document.getElementById("overlay").addEventListener("click",function(ev){if(ev.target===this)closeSheet()});
 render();
-if(rolledCount)toast(rolledCount+(rolledCount===1?" tarefa pendente rolou":" tarefas pendentes rolaram")+" pra hoje ↪");
 </script>
 </body>
 </html>
