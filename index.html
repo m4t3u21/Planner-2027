@@ -61,11 +61,12 @@ button:active{transform:translateY(0) scale(.97)}
 .glance span{font-size:.74rem;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em}
 /* Resumo da Hoje ("tarefas primeiro", auditoria): o resumo é dividido em
    dois blocos — o principal (tarefas + hábitos, o que fazer agora) e o extra
-   (tempo planejado, placar da semana, sem álcool). No computador os 5 números
-   ficam juntos antes das tarefas, como antes. No celular (≤520px) só os 2
-   números principais ficam antes da lista; os outros 3 descem para depois
-   das tarefas, sem apagar nenhum dado. A ordem é só CSS (flex order), então
-   o DOM e o refreshHojeLive() não mudam. */
+   (tempo planejado, placar da semana, sem álcool). A ORDEM DO DOM JÁ É A
+   ORDEM DO CELULAR (principal, tarefas, extra) — o flex order do commit
+   anterior não surtiu efeito visual na verificação ao vivo, então a ordem
+   não depende mais dele: no celular os 3 números extras ficam depois da
+   lista mesmo que o order seja ignorado. No computador o order traz o
+   extra de volta para junto do principal, antes das tarefas, como antes. */
 .hoje-flow{display:flex;flex-direction:column}
 .glance-main{order:1}
 .glance-extra{order:2}
@@ -96,7 +97,7 @@ button:active{transform:translateY(0) scale(.97)}
 .sub{display:flex;align-items:center;gap:9px;font-size:.92rem}
 .sub .check{width:22px;height:22px;border-radius:7px;min-height:22px;font-size:.8rem}
 .sub.done .t{text-decoration:line-through;color:var(--muted)}
-.sub .t{flex:1}
+.sub .t{flex:1;min-width:0;overflow-wrap:break-word;word-break:normal}
 .dur{font-family:"IBM Plex Mono",monospace;font-size:.72rem;font-weight:700;background:var(--blue-soft);color:var(--blue);padding:3px 8px;border-radius:99px;white-space:nowrap}
 .agenda-item{display:flex;gap:12px;padding:10px 4px;border-bottom:1px solid var(--line);align-items:baseline}
 .agenda-item:last-child{border-bottom:0}
@@ -105,6 +106,19 @@ button:active{transform:translateY(0) scale(.97)}
 @media(max-width:640px){.glance{grid-template-columns:1fr 1fr}.agenda-item .when{min-width:76px}}
 button,[role=button],select,summary{min-height:36px}
 input:not([type=checkbox]),select,textarea{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:9px 12px;min-height:40px;width:100%}
+/* Rolagem horizontal (360–500px): inputs têm largura mínima intrínseca
+   (~170px, size padrão) e itens de grid têm min-width:auto por padrão —
+   então as trilhas 1fr de .fields2, .fin-form, .bill-form e .goal-form
+   não cabiam na tela e estouravam a página inteira para a direita
+   (cartões cortados na borda, "0/2" virando "0/"). min-width:0 deixa
+   as trilhas encolherem e os inputs preencherem a largura disponível. */
+input,select,textarea{min-width:0}
+.grid>*{min-width:0}
+.fin-form>*,.bill-form>*,.goal-form>*,.fields2>*{min-width:0}
+/* Trava de segurança: mesmo que algum elemento futuro estoure, a página
+   nunca rola para o lado (clip não cria contexto de rolagem nem quebra
+   o nav fixo). */
+html,body{overflow-x:clip}
 input:focus,select:focus,textarea:focus{outline:2px solid var(--verde);outline-offset:1px}
 h1,h2,h3{margin:0;line-height:1.08}
 p{margin:0}
@@ -175,11 +189,18 @@ main{padding:30px 34px 90px;min-width:0}
 .two{grid-template-columns:1.35fr 1fr;margin-top:16px}
 .add-row{display:flex;gap:8px;margin-bottom:12px}
 .add-row select{width:auto;flex:none}
-.task{display:flex;align-items:center;gap:11px;padding:11px 4px;border-bottom:1px solid var(--line)}
+/* Linha da tarefa: pode quebrar em duas linhas no celular (título em cima,
+   selos embaixo). SEM flex-wrap e com overflow-wrap:anywhere, os selos fixos
+   (horário, projeto, duração, prioridade + 3 botões de 40px) espremiam o
+   título até ~0px de largura e o "anywhere" quebrava LETRA POR LETRA —
+   lista ilegível em 360px. Com flex-basis o título sempre tem largura
+   mínima para quebrar por palavra, e break-word só quebra palavra longa
+   demais para a linha. */
+.task{display:flex;align-items:center;gap:11px;padding:11px 4px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .task:last-child{border-bottom:0}
 .check{width:26px;height:26px;border-radius:8px;border:2px solid var(--line);background:var(--surface);flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;padding:0;min-height:26px}
 .check.done{background:var(--verde);border-color:var(--verde)}
-.task .t{flex:1;font-weight:600;min-width:0;overflow-wrap:anywhere}
+.task .t{flex:1 1 140px;font-weight:600;min-width:0;overflow-wrap:break-word;word-break:normal}
 .task.done .t{text-decoration:line-through;color:var(--muted)}
 .prio{font-family:"IBM Plex Mono",monospace;font-size:.68rem;font-weight:700;padding:3px 8px;border-radius:99px;text-transform:uppercase;letter-spacing:.06em}
 .prio.alta{background:var(--grena-soft);color:var(--grena)}
@@ -254,7 +275,7 @@ main{padding:30px 34px 90px;min-width:0}
 .goal{padding:13px 0;border-bottom:1px solid var(--line)}
 .goal:last-child{border-bottom:0}
 .goal-top{display:flex;align-items:baseline;gap:8px}
-.goal-top .t{flex:1;font-weight:700;min-width:0;overflow-wrap:anywhere}
+.goal-top .t{flex:1;font-weight:700;min-width:0;overflow-wrap:break-word;word-break:normal}
 .goal input[type=range]{width:100%;accent-color:var(--verde);min-height:36px}
 .goal-form{display:grid;grid-template-columns:1fr 86px 86px auto;gap:8px;margin-top:14px}
 .suggest{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
@@ -265,7 +286,7 @@ main{padding:30px 34px 90px;min-width:0}
 .pos{color:var(--verde)} .neg{color:var(--grena)}
 .entry{display:flex;align-items:center;gap:11px;padding:11px 4px;border-bottom:1px solid var(--line)}
 .entry:last-child{border-bottom:0}
-.entry .t{flex:1;min-width:0}.entry .t b{display:block;overflow-wrap:anywhere}
+.entry .t{flex:1;min-width:0}.entry .t b{display:block;overflow-wrap:break-word;word-break:normal}
 .entry .amt{font-family:"IBM Plex Mono",monospace;font-weight:700;white-space:nowrap}
 .fin-form{display:grid;grid-template-columns:120px 1fr 110px 140px 150px auto;gap:8px}
 /* ---------- recorrência / contas fixas ---------- */
@@ -335,7 +356,7 @@ main{padding:30px 34px 90px;min-width:0}
   nav{flex-direction:row;justify-content:space-around}
   nav button{flex-direction:column;gap:3px;padding:7px 6px;font-size:.68rem;border-radius:10px;flex:1}
   nav button svg{width:21px;height:21px}
-  main{padding:20px 16px 110px}
+  main{padding:20px 16px 150px}
   .metrics{grid-template-columns:1fr 1fr}
   .two,.goal-cats,.review{grid-template-columns:1fr}
   .day-row{grid-template-columns:1fr auto;grid-template-areas:"day val" "bar bar";gap:8px 12px;padding:12px 14px}
@@ -359,7 +380,7 @@ main{padding:30px 34px 90px;min-width:0}
   .mobile-tools{display:flex!important}
 }
 .mobile-tools{display:none;gap:8px;flex-wrap:wrap;margin-bottom:16px}
-@media(max-width:520px){.metrics{grid-template-columns:1fr 1fr;gap:10px}.metric{padding:14px}.metric .big{font-size:1.35rem}.fields2{grid-template-columns:1fr 1fr}.catbar{grid-template-columns:88px 1fr 78px}.add-row{flex-wrap:wrap}.add-row input{flex:1 1 100%}.bill-form{grid-template-columns:1fr 1fr}.bill-row .t{flex-basis:100%}}
+@media(max-width:520px){.metrics{grid-template-columns:1fr 1fr;gap:10px}.metric{padding:14px}.metric .big{font-size:1.35rem}.fields2{grid-template-columns:1fr 1fr}.catbar{grid-template-columns:88px 1fr 78px}.add-row{flex-wrap:wrap}.add-row input{flex:1 1 100%}.bill-form{grid-template-columns:1fr 1fr}.bill-form .btn{grid-column:1/-1}.bill-row .t{flex-basis:100%}}
 </style>
 <script>
 /* Tema antes da primeira pintura: lê a escolha salva e marca no <html>
@@ -849,7 +870,7 @@ function viewHoje(){
   (hasImportBackup()?'<div style="margin-bottom:16px"><button class="btn" data-act="undo-import">↩ Desfazer importação</button></div>':"")+
 
   '<div class="hoje-flow">'+
-  glanceStrip(s,d)+glanceExtra(s,d)+
+  glanceStrip(s,d)+
   '<div id="busy-banner">'+busyDayBanner(d)+'</div>'+
   '<div class="grid two hoje-main"><section class="card"><div class="card-head"><h3>Tarefas do dia</h3>'+
   '<span class="mono small muted" data-count="tasks">'+d.tasks.filter(function(x){return x.done}).length+"/"+d.tasks.length+"</span></div>"+
@@ -926,7 +947,9 @@ function viewHoje(){
     buttons:stepBtn("pages",1,"+ 1 página")+stepBtn("pages",5,"+ 5")+stepBtn("pages",-1,"− 1")})+
   '</div>'+
 
-  '</div></div></div>'+
+  '</div></div>'+
+  glanceExtra(s,d)+
+  '</div>'+
   '<div class="mobile-tools"><button class="btn sm" data-act="settings">⚙ Ajustes</button>'+
   '<button class="btn sm" data-act="export">Exportar backup</button><button class="btn sm" data-act="import">Importar</button></div>';
 }
