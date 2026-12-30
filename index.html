@@ -977,7 +977,8 @@ function viewHoje(){
   metricCard({key:"sleep",title:"😴 Sono",value:d.sleep.toLocaleString("pt-BR"),unit:"/ "+t.sleep+" h",pct:pct(d.sleep,t.sleep),color:"",
     buttons:stepBtn("sleep",0.5,"+ 30 min")+stepBtn("sleep",1,"+ 1 h")+stepBtn("sleep",-0.5,"− 30 min")})+
   metricCard({key:"workout",title:"🏋️ Treino",value:d.workout?"Feito":"—",unit:d.workout?esc(d.workoutType||"treino do dia"):"meta: "+t.workoutsWeek+"x/semana",pct:d.workout?100:0,color:"",
-    buttons:'<button class="chip '+(d.workout?"on":"")+'" data-act="toggle-workout">'+(d.workout?"✓ Treinei":"Marcar treino")+'</button>'})+
+    buttons:'<button class="chip '+(d.workout?"on":"")+'" data-act="toggle-workout">'+(d.workout?"✓ Treinei":"Marcar treino")+'</button>'+
+    '<button class="chip" data-act="edit-workout-goal" title="Editar meta de treinos por semana">✎ meta '+t.workoutsWeek+'x</button>'})+
   metricCard({key:"protein",title:"🥩 Proteína",value:d.protein,unit:"/ "+t.protein+" g",pct:pct(d.protein,t.protein),color:"amber",
     buttons:stepBtn("protein",10,"+ 10 g")+stepBtn("protein",30,"+ 30 g")+stepBtn("protein",-10,"− 10")})+
   metricCard({key:"focus",title:"🎯 Foco (deep work)",value:Math.floor(d.focus/60)+"h"+String(d.focus%60).padStart(2,"0"),unit:"/ "+Math.floor(t.focus/60)+"h"+String(t.focus%60).padStart(2,"0"),pct:pct(d.focus,t.focus),color:"",
@@ -1944,6 +1945,12 @@ document.addEventListener("click",function(ev){
     case "prev-day":ui.date=addDays(ui.date,-1);render();break;
     case "next-day":ui.date=addDays(ui.date,1);render();break;
     case "today":ui.date=todayISO();render();break;
+    case "edit-workout-goal":openEditSheet("Meta de academia",
+      '<div class="field"><label for="edit-workouts-week">Treinos por semana</label><input id="edit-workouts-week" type="number" min="1" max="14" step="1" value="'+state.targets.workoutsWeek+'"></div>'+
+      '<p class="small muted">Ex.: 5 pra academia 5x por semana. Vale pra Hoje, Semana e sugestões.</p>',
+      "save-workout-goal","x");break;
+    case "save-workout-goal":{var wv=parseInt(document.getElementById("edit-workouts-week").value,10);
+      if(wv>0){state.targets.workoutsWeek=wv;save()}closeSheet();rerenderKeepScroll();toast("Meta de academia: "+state.targets.workoutsWeek+"x por semana ✓");break}
     case "toggle-workout":d.workout=!d.workout;if(d.workout&&!d.workoutType){var w=promptType();if(w)d.workoutType=w}save();if(!refreshHojeLive())rerenderKeepScroll();break;
     case "alcohol-plus":state.alcoholFree++;save();if(!refreshHojeLive())rerenderKeepScroll();break;
     case "alcohol-zero":state.alcoholFree=0;save();if(!refreshHojeLive())rerenderKeepScroll();toast("Sequência zerada. Recomeçar também é progresso.");break;
