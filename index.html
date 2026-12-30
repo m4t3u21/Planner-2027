@@ -290,7 +290,7 @@ main{padding:30px 34px 90px;min-width:0}
   <div class="sheet" id="sheet"></div>
 </div>
 <div class="toast" id="toast"></div>
-<div class="save-error" id="save-error" hidden>⚠️ Não consegui salvar — exporte agora <button data-act="export">Exportar backup</button><button data-act="dismiss-save-error" class="dismiss">Entendi</button></div>
+<div class="save-error" id="save-error" hidden>⚠️ Não consegui salvar — exporte agora <button data-act="export">Exportar backup</button><button data-act="dismiss-save-error" class="dismiss" onclick="dismissSaveError()">Entendi</button></div>
 <input type="file" id="file-import" accept="application/json,.json" hidden>
 
 <script>
@@ -370,7 +370,7 @@ function save(){
   var lsOk=false;
   try{localStorage.setItem(LS_KEY,JSON.stringify(state));lsOk=true;
     if(window.PlannerSync)PlannerSync.onLocalSave();
-    if(saveFailed){saveFailed=false;saveErrorDismissed=false;hideSaveError()}
+    if(saveFailed){saveFailed=false;hideSaveError()}
   }catch(e){lsOk=false}
   if(lsOk){idbBackup();return}
   /* localStorage indisponível (é o caso do Mateus): o IndexedDB vira o
@@ -381,7 +381,7 @@ function save(){
   setTimeout(function(){
     idbFlushPending=false;
     idbPutState().then(function(ok){
-      if(ok){if(saveFailed){saveFailed=false;saveErrorDismissed=false;hideSaveError()}}
+      if(ok){if(saveFailed){saveFailed=false;hideSaveError()}}
       else{saveFailed=true;showSaveError()}
     });
   },300);
