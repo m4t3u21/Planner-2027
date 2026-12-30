@@ -5,7 +5,9 @@
    do planner (ver INTEGRATION.md).
 
    O que ele faz:
-   - Login com Google (popup no computador, redirect no celular).
+   - Login com Google: popup PRIMEIRO em todo aparelho (o popup não
+     recarrega a página, então a sessão não pode se perder na volta de
+     um redirect); se o popup falhar, cai para redirect como fallback.
    - Um documento por usuário no Firestore: coleção "planners", doc = UID.
    - Tempo real: o que muda no celular aparece no notebook (onSnapshot).
    - Offline: o planner continua 100% local e sincroniza quando voltar.
@@ -74,15 +76,23 @@
   var syncError = "";
   /* Persistência da sessão do Auth: LOCAL (padrão) grava a sessão no
      aparelho; SESSION só dura na aba; NONE é só memória (morre ao
-     fechar/recarregar). No celular do Mateus o localStorage FALHA
-     (banner vermelho) — sem setPersistence explícito, o Firebase
+     fechar/recarregar). Sem setPersistence explícito, o Firebase
      assume LOCAL e, se a gravação falha, o redirect volta do Google
-     sem sessão e ninguém fica sabendo (getRedirectResult engolido). */
+     sem sessão e ninguém fica sabendo (getRedirectResult engolido).
+     O celular do Mateus guarda 0,90 MB de dados do planner (o
+     armazenamento funciona) e mesmo assim o redirect voltava vazio
+     nos dois navegadores, com cookies liberados — por isso o login
+     agora tenta popup primeiro (sem recarregar a página) e só cai
+     para redirect se o popup falhar. */
   var authPersistence = "desconhecida"; // desconhecida|local|session|memoria|indisponivel
   var authPersistencePromise = null;
   /* Diagnóstico do último login: visível em Ajustes para o Mateus (e
      para mim) ver o que aconteceu sem abrir console. */
   var loginDiag = null; // {at, kind, result, error, user}
+  /* Medição real do armazenamento (ver measureStorage): o diagnóstico
+     registra o que foi medido — localStorage/sessionStorage/IndexedDB
+     OK ou falhou — e nunca um palpite como "armazenamento bloqueado". */
+  var storageProbe = null; // {localStorage, sessionStorage, indexedDB, at}
   var LS_LOGIN_DIAG_KEY = "planner-2027-login-diagnostico";
   var LS_REDIRECT_PENDING_KEY = "planner-2027-redirect-pendente";
   var migrationDoneForUid = null;
@@ -152,13 +162,6 @@
     } catch (e) {}
   }
 
-  function isMobile() {
-    try {
-      return (window.matchMedia && window.matchMedia("(pointer:coarse)").matches) ||
-        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
-    } catch (e) { return false; }
-  }
-
   /* ------------------------------------------------------------------ */
   /* Diagnóstico do login + persistência da sessão (ver §7 e §5).         */
   /* ------------------------------------------------------------------ */
@@ -169,6 +172,7 @@
     }
     d.at = new Date().toISOString();
     d.persistence = authPersistence;
+    if (storageProbe) d.storage = storageProbe;
     loginDiag = d;
     try { localStorage.setItem(LS_LOGIN_DIAG_KEY, JSON.stringify(d)); } catch (e) {}
     if (typeof window.idbPut === "function") {
@@ -189,6 +193,84 @@
         }).catch(function () {});
       } catch (e2) {}
     }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Medição REAL do armazenamento (nunca palpite).                    */
+  /* O diagnóstico antigo escrevia "(armazenamento bloqueado)" quando */
+  /* a volta do redirect vinha vazia — mas o armazenamento do planner */
+  /* funcionava (0,90 MB guardados no celular do Mateus). A partir    */
+  /* daqui, o módulo testa de verdade: escreve, lê e apaga um valor   */
+  /* em localStorage, sessionStorage e IndexedDB, e guarda o resultado */
+  /* em storageProbe (que vai para o diagnóstico). Sem isso, um erro   */
+  /* do fluxo de redirect seria lido como "armazenamento bloqueado".   */
+  /* ---------------------------------------------------------------- */
+  function probeWebStorage(store) {
+    try {
+      if (!store) return false;
+      var k = "__planner2027_probe__";
+      store.setItem(k, "1");
+      var ok = store.getItem(k) === "1";
+      store.removeItem(k);
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function probeIndexedDB() {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () { if (!done) { done = true; resolve(false); } }, 1500);
+      try {
+        if (!window.indexedDB || typeof window.indexedDB.open !== "function") {
+          clearTimeout(timer); resolve(false); return;
+        }
+        var req = window.indexedDB.open("planner-2027-probe", 1);
+        req.onupgradeneeded = function () {
+          try { req.result.createObjectStore("probe"); } catch (e) {}
+        };
+        req.onsuccess = function () {
+          try {
+            var db = req.result;
+            var tx = db.transaction("probe", "readwrite");
+            var store = tx.objectStore("probe");
+            var put = store.put(1, "teste");
+            put.onsuccess = function () {
+              var get = store.get("teste");
+              get.onsuccess = function () {
+                clearTimeout(timer);
+                if (!done) { done = true; try { db.close(); } catch (e2) {} resolve(get.result === 1); }
+              };
+              get.onerror = function () { clearTimeout(timer); if (!done) { done = true; resolve(false); } };
+            };
+            put.onerror = function () { clearTimeout(timer); if (!done) { done = true; resolve(false); } };
+          } catch (e) { clearTimeout(timer); if (!done) { done = true; resolve(false); } }
+        };
+        req.onerror = function () { clearTimeout(timer); if (!done) { done = true; resolve(false); } };
+        req.onblocked = function () { clearTimeout(timer); if (!done) { done = true; resolve(false); } };
+      } catch (e) { clearTimeout(timer); if (!done) { done = true; resolve(false); } }
+    });
+  }
+
+  var storageProbePromise = null;
+  function measureStorage() {
+    if (storageProbePromise) return storageProbePromise;
+    storageProbePromise = probeIndexedDB().then(function (idbOk) {
+      storageProbe = {
+        localStorage: probeWebStorage(window.localStorage),
+        sessionStorage: probeWebStorage(window.sessionStorage),
+        indexedDB: idbOk,
+        at: new Date().toISOString()
+      };
+      return storageProbe;
+    });
+    return storageProbePromise;
+  }
+
+  function storageProbeText(p) {
+    if (!p) return "Armazenamento ainda não medido.";
+    function mark(v) { return v ? "OK" : "falhou"; }
+    return "Armazenamento medido: localStorage " + mark(p.localStorage) +
+      ", sessionStorage " + mark(p.sessionStorage) + ", IndexedDB " + mark(p.indexedDB) + ".";
   }
 
   /* Tenta LOCAL, cai para SESSION, cai para memória (NONE). Devolve o
@@ -331,11 +413,13 @@
         }
       });
       /* 1) Descobre onde a sessão consegue ser gravada (LOCAL → SESSION
-         → memória). 2) Lê o marcador de redirect (o Google devolveu?).
-         3) Só então escuta o login e trata o resultado do redirect —
-         antes o erro era engolido e a volta sem sessão parecia
-         "nunca tentou entrar". */
-      return ensureAuthPersistence().then(function () {
+         → memória) e MEDE o armazenamento de verdade (localStorage,
+         sessionStorage, IndexedDB) — o diagnóstico registra o medido,
+         nunca um palpite. 2) Lê o marcador de redirect (o Google
+         devolveu?). 3) Só então escuta o login e trata o resultado do
+         redirect — antes o erro era engolido e a volta sem sessão
+         parecia "nunca tentou entrar". */
+      return Promise.all([ensureAuthPersistence(), measureStorage()]).then(function () {
         return readRedirectPendingAsync();
       }).then(function (redirectPending) {
         auth.onAuthStateChanged(onAuthChanged);
@@ -344,13 +428,16 @@
             recordLoginDiag({ kind: "redirect", result: "ok", user: res.user.email || res.user.displayName || "", error: "" });
             clearRedirectPending();
           } else if (redirectPending) {
-            /* O usuário fez o login no Google e voltou, mas não há
-               sessão: o armazenamento não deixou gravar. Isso era o
-               "não sincroniza" silencioso do Mateus. */
+            /* A volta do redirect veio vazia: sem usuário E sem erro.
+               Isso NÃO prova "armazenamento bloqueado" — o diagnóstico
+               registra o fato medido (getRedirectResult vazio + o teste
+               real de escrita). O login por popup (primeira tentativa
+               agora) não passa por essa volta. */
+            var probeTxt = storageProbeText(storageProbe);
             recordLoginDiag({ kind: "redirect", result: "sessao-nao-persistiu", user: "",
-              error: "O Google confirmou o login, mas a sessão não ficou gravada neste navegador (armazenamento bloqueado)." });
+              error: "A volta do login veio vazia (getRedirectResult sem usuário e sem erro). " + probeTxt });
             clearRedirectPending();
-            setStatus("error", "Entrei no Google, mas a sessão não ficou gravada — o armazenamento deste navegador está bloqueado. Veja o diagnóstico em Ajustes.");
+            setStatus("error", "O login voltou sem sessão. " + probeTxt + " Veja o diagnóstico em Ajustes.");
           }
         }).catch(function (err) {
           var code = (err && err.code) || "";
@@ -412,63 +499,56 @@
 
   function doLogin(provider) {
     setStatus("syncing");
-    /* Sem armazenamento para sessão, o redirect NÃO funciona (ele
-       precisa gravar a volta do Google): o popup mantém a sessão na
-       memória desta aba — funciona, mas morre ao fechar a aba. O
-       usuário vê isso no diagnóstico em Ajustes. */
+    /* Popup PRIMEIRO em todo aparelho: o popup não recarrega a página,
+       então a sessão não pode se perder na volta de um redirect. Foi o
+       que acontecia no celular do Mateus — o Google confirmava, a
+       página recarregava e a sessão sumia, nos dois navegadores e com
+       cookies liberados. Se o popup falhar, signInPopup cai para o
+       redirect (quando a sessão puder ser gravada). */
+    var warn = "";
     if (authPersistence === "memoria" || authPersistence === "indisponivel") {
-      recordLoginDiag({ kind: "popup", result: "tentando", user: "",
-        error: "Armazenamento bloqueado — tentando entrar por popup; a sessão só dura enquanto esta aba estiver aberta." });
-      signInPopup(provider);
-      return;
+      warn = "Sem armazenamento para guardar a sessão — entrando por popup; a sessão só dura enquanto esta aba estiver aberta.";
     }
-    /* No celular o popup costuma ser bloqueado ou quebrar a sessão; lá o
-       redirect é o caminho confiável. No computador o popup é melhor
-       (não recarrega a página). Se o popup falhar, cai para redirect. */
-    if (isMobile()) {
-      recordLoginDiag({ kind: "redirect", result: "tentando", user: "", error: "" });
-      markRedirectPending();
-      auth.signInWithRedirect(provider).catch(function (err) {
-        clearRedirectPending();
-        var msg = friendlyAuthError(err && err.code, err);
-        recordLoginDiag({ kind: "redirect", result: "falhou", user: "", error: ((err && err.code) ? err.code + " — " : "") + msg });
-        setStatus("error", msg);
-      });
-      return;
-    }
-    recordLoginDiag({ kind: "popup", result: "tentando", user: "", error: "" });
+    recordLoginDiag({ kind: "popup", result: "tentando", user: "", error: warn });
     signInPopup(provider);
   }
 
   function signInPopup(provider) {
-    auth.signInWithPopup(provider).catch(function (err) {
+    auth.signInWithPopup(provider).then(function (res) {
+      /* Sucesso: o onAuthStateChanged confirma o login e registra o
+         diagnóstico "ok". Registra aqui também, caso o evento demore. */
+      if (res && res.user) {
+        recordLoginDiag({ kind: "popup", result: "ok", user: res.user.email || res.user.displayName || "", error: "" });
+      }
+    }).catch(function (err) {
       var code = (err && err.code) || "";
-      if (code === "auth/popup-blocked" || code === "auth/popup-closed-by-user" ||
-          code === "auth/cancelled-popup-request" || code === "auth/operation-not-supported-in-this-environment") {
-        /* Popup não deu: tenta o redirect, se a sessão puder ser gravada. */
-        if (authPersistence === "local" || authPersistence === "session") {
-          recordLoginDiag({ kind: "redirect", result: "tentando", user: "", error: "" });
-          markRedirectPending();
-          auth.signInWithRedirect(provider).catch(function (err2) {
-            clearRedirectPending();
-            var msg2 = friendlyAuthError(err2 && err2.code, err2);
-            recordLoginDiag({ kind: "redirect", result: "falhou", user: "", error: ((err2 && err2.code) ? err2.code + " — " : "") + msg2 });
-            setStatus("error", msg2);
-          });
-        } else {
-          var msg0 = friendlyAuthError(code, err);
-          recordLoginDiag({ kind: "popup", result: "falhou", user: "", error: (code ? code + " — " : "") + msg0 });
-          setStatus("error", msg0);
-        }
-      } else if (code === "auth/unauthorized-domain") {
+      if (code === "auth/unauthorized-domain") {
+        /* Domínio não autorizado: o redirect falharia igual — não há
+           para onde cair. */
         recordLoginDiag({ kind: "popup", result: "falhou", user: "", error: code + " — Este domínio não está autorizado no Firebase (domínios autorizados)." });
         setStatus("error", "Este domínio não está autorizado no Firebase (domínios autorizados).");
         toast("Domínio não autorizado no Firebase. Veja FIREBASE_SETUP.md.");
-      } else {
-        var msg = friendlyAuthError(code, err);
-        recordLoginDiag({ kind: "popup", result: "falhou", user: "", error: (code ? code + " — " : "") + msg });
-        setStatus("error", msg);
+        return;
       }
+      /* Popup não abriu, foi fechado ou não é suportado aqui: cai para
+         o redirect, que precisa de sessão gravável (LOCAL ou SESSION).
+         Sem sessão gravável, não há para onde cair — mostra o erro
+         real do popup, com o código. */
+      if (authPersistence === "local" || authPersistence === "session") {
+        recordLoginDiag({ kind: "popup-redirect", result: "tentando", user: "",
+          error: "Popup não abriu (" + (code || "sem código") + ") — tentando pelo redirect." });
+        markRedirectPending();
+        auth.signInWithRedirect(provider).catch(function (err2) {
+          clearRedirectPending();
+          var msg2 = friendlyAuthError(err2 && err2.code, err2);
+          recordLoginDiag({ kind: "redirect", result: "falhou", user: "", error: ((err2 && err2.code) ? err2.code + " — " : "") + msg2 });
+          setStatus("error", msg2);
+        });
+        return;
+      }
+      var msg = friendlyAuthError(code, err);
+      recordLoginDiag({ kind: "popup", result: "falhou", user: "", error: (code ? code + " — " : "") + msg });
+      setStatus("error", msg);
     });
   }
 
@@ -1048,8 +1128,16 @@
       "<b>Diagnóstico do login</b><br>Última tentativa: " + esc(when) + " · " + esc(resultTxt);
     if (d.error) html += '<br><span style="color:var(--grena)">' + esc(d.error) + "</span>";
     if (pers) html += '<br><span class="muted">' + esc(pers) + "</span>";
-    if (d.persistence === "memoria" || d.persistence === "indisponivel") {
-      html += '<br><span class="muted">Se o armazenamento continuar bloqueado: saia do modo anônimo/privado, libere cookies e dados do site para m4t3u21.github.io, ou tente outro navegador.</span>';
+    /* Medição real do armazenamento (feita pelo módulo ao carregar):
+       mostra o que foi medido, não um palpite. Só sugere liberar
+       cookies/dados quando o teste realmente falhou em algo. */
+    if (d.storage) {
+      html += '<br><span class="muted">Armazenamento medido: localStorage ' + (d.storage.localStorage ? "OK" : "falhou") +
+        ' · sessionStorage ' + (d.storage.sessionStorage ? "OK" : "falhou") +
+        ' · IndexedDB ' + (d.storage.indexedDB ? "OK" : "falhou") + "</span>";
+    }
+    if (d.storage && (!d.storage.localStorage || !d.storage.sessionStorage || !d.storage.indexedDB)) {
+      html += '<br><span class="muted">O teste acima mostrou falha de armazenamento: saia do modo anônimo/privado, libere cookies e dados do site para m4t3u21.github.io, ou tente outro navegador.</span>';
     }
     return html + "</div>";
   }
@@ -1229,6 +1317,7 @@
     getCurrentUser: function () { return currentUser; },
     getLoginDiag: function () { return loginDiag; },
     getAuthPersistence: function () { return authPersistence; },
+    getStorageProbe: function () { return storageProbe; },
     /* Só para testes (ver TEST_PLAN.md) — não usar no planner. */
     _internals: {
       FIREBASE_CONFIG: FIREBASE_CONFIG,
@@ -1236,6 +1325,7 @@
       decideMigration: decideMigration,
       sameState: sameState,
       countState: countState,
+      measureStorage: measureStorage,
       STATUS_TEXT: STATUS_TEXT
     }
   };
