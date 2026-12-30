@@ -336,7 +336,7 @@ main{padding:30px 34px 90px;min-width:0}
 .fields2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .toast{position:fixed;left:50%;bottom:calc(84px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));transform:translateX(-50%) translateY(20px);
   background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:99px;font-weight:700;opacity:0;pointer-events:none;transition:.3s;z-index:60;max-width:92vw;text-align:center}
-.toast.on{opacity:1;transform:translateX(-50%)}
+.toast.on{opacity:1;transform:translateX(-50%);pointer-events:auto}
 .save-error{position:fixed;bottom:calc(96px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));left:50%;transform:translateX(-50%);background:#b42318;color:#fff;padding:12px 16px;border-radius:12px;font-weight:700;z-index:70;box-shadow:var(--shadow);display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:92vw;text-align:left}
 .save-error[hidden]{display:none}
 .save-error button{background:#fff;color:#b42318;border:0;border-radius:8px;padding:6px 10px;font-weight:800;flex:none}
@@ -398,6 +398,18 @@ main{padding:30px 34px 90px;min-width:0}
    dez"); o seletor nativo só abre ao toque, então nada é cortado nem
    mostra formato americano. */
 .card{padding:14px}main{padding-top:16px}.hero{margin-bottom:10px}.date-nav{gap:6px}.date-nav .btn.sm{padding:7px 9px}#task-form{gap:6px}#task-form input,#task-form select{min-height:36px}.nav-full{display:none}.nav-short{display:inline}#task-form-toggle{display:inline-flex;margin-bottom:12px}#task-form{display:none}#task-form.open{display:flex}.task-form-hint{display:none}#task-form.open ~ .task-form-hint{display:block}.habit-admin{padding:8px 4px}}
+/* Formulário de criar meta no celular (~360px): as colunas 1fr 76px 76px
+   espremiam os campos — "Meta (número)" mostrava só "Meta (r" e "Unidade
+   (ex.: treinos, R$, livros)" só "Unidad". No celular os campos empilham
+   em uma coluna só, cada um com a largura cheia do cartão, e o exemplo do
+   passo semanal vira rótulo visível + placeholder com o exemplo, para o
+   texto completo caber sem encolher a fonte (abaixo de 16px o celular dá
+   zoom ao focar o campo). No computador nada muda. */
+.goal-weekly-label{display:none}
+@media(max-width:520px){
+  .goal-form{grid-template-columns:1fr}
+  .goal-weekly-label{display:block;grid-column:1/-1;font-weight:700;font-size:.88rem;margin-top:4px}
+}
 </style>
 <script>
 /* Tema antes da primeira pintura: lê a escolha salva e marca no <html>
@@ -854,7 +866,7 @@ function toastUndo(msg){
   el.textContent="";
   var sp=document.createElement("span");sp.textContent=msg;el.appendChild(sp);
   var b=document.createElement("button");b.textContent="Desfazer";b.type="button";
-  b.style.cssText="margin-left:12px;background:var(--bg);color:var(--ink);border:0;border-radius:99px;padding:6px 12px;font-weight:800";
+  b.style.cssText="margin-left:12px;background:var(--bg);color:var(--ink);border:0;border-radius:99px;padding:10px 16px;min-height:40px;font-weight:800";
   b.addEventListener("click",function(){undoDelete()});
   el.appendChild(b);
   el.classList.add("on");clearTimeout(el._t);
@@ -1410,7 +1422,8 @@ function viewMetas(){
     '<form class="goal-form" data-goal-form="'+c[0]+'"><input name="name" placeholder="Nova meta…" required aria-label="Nome da meta">'+
     '<input name="target" type="number" min="1" placeholder="Meta (número)" required aria-label="Número alvo">'+
     '<input name="unit" placeholder="Unidade (ex.: treinos, R$, livros)" aria-label="Unidade">'+
-    '<input name="weekly" placeholder="Passo semanal… ex.: guardar R$ 100 toda sexta" aria-label="Passo semanal" style="grid-column:1/-1">'+
+    '<span class="goal-weekly-label">Passo semanal</span>'+
+    '<input name="weekly" placeholder="ex.: guardar R$ 100 toda sexta" aria-label="Passo semanal" style="grid-column:1/-1">'+
     '<button class="btn primary" type="submit">Criar</button></form></section>'}).join("")+
   "</div>";
 }
