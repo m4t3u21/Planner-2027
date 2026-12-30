@@ -59,6 +59,23 @@ button:active{transform:translateY(0) scale(.97)}
 .glance div{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
 .glance b{font-size:1.15rem;display:block}
 .glance span{font-size:.74rem;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+/* Resumo da Hoje ("tarefas primeiro", auditoria): o resumo é dividido em
+   dois blocos — o principal (tarefas + hábitos, o que fazer agora) e o extra
+   (tempo planejado, placar da semana, sem álcool). No computador os 5 números
+   ficam juntos antes das tarefas, como antes. No celular (≤520px) só os 2
+   números principais ficam antes da lista; os outros 3 descem para depois
+   das tarefas, sem apagar nenhum dado. A ordem é só CSS (flex order), então
+   o DOM e o refreshHojeLive() não mudam. */
+.hoje-flow{display:flex;flex-direction:column}
+.glance-main{order:1}
+.glance-extra{order:2}
+#busy-banner{order:3}
+.hoje-main{order:4}
+@media(max-width:520px){
+  #busy-banner{order:2}
+  .hoje-main{order:3}
+  .glance-extra{order:4}
+}
 .subs{margin:2px 0 10px 37px;display:grid;gap:6px}
 .proj{font-family:"IBM Plex Mono",monospace;font-size:.72rem;font-weight:700;background:var(--verde-soft);color:var(--verde);padding:3px 8px;border-radius:99px;white-space:nowrap}
 .time-chip{font-family:"IBM Plex Mono",monospace;font-size:.72rem;font-weight:700;background:var(--amber-soft);color:var(--amber);padding:3px 8px;border-radius:99px;white-space:nowrap}
@@ -831,9 +848,10 @@ function viewHoje(){
   overduePanel()+
   (hasImportBackup()?'<div style="margin-bottom:16px"><button class="btn" data-act="undo-import">↩ Desfazer importação</button></div>':"")+
 
-  glanceStrip(s,d)+
+  '<div class="hoje-flow">'+
+  glanceStrip(s,d)+glanceExtra(s,d)+
   '<div id="busy-banner">'+busyDayBanner(d)+'</div>'+
-  '<div class="grid two"><section class="card"><div class="card-head"><h3>Tarefas do dia</h3>'+
+  '<div class="grid two hoje-main"><section class="card"><div class="card-head"><h3>Tarefas do dia</h3>'+
   '<span class="mono small muted" data-count="tasks">'+d.tasks.filter(function(x){return x.done}).length+"/"+d.tasks.length+"</span></div>"+
   (projChips?'<div class="proj-filter" style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px">'+projChips+'</div>':"")+
   '<form class="add-row" id="task-form" style="flex-wrap:wrap"><input id="task-input" placeholder="Nova tarefa… ex.: Estudar 45min às 19h #estudos" autocomplete="off" aria-label="Nova tarefa" style="flex:1 1 180px">'+
@@ -908,16 +926,22 @@ function viewHoje(){
     buttons:stepBtn("pages",1,"+ 1 página")+stepBtn("pages",5,"+ 5")+stepBtn("pages",-1,"− 1")})+
   '</div>'+
 
-  '</div></div>'+
+  '</div></div></div>'+
   '<div class="mobile-tools"><button class="btn sm" data-act="settings">⚙ Ajustes</button>'+
   '<button class="btn sm" data-act="export">Exportar backup</button><button class="btn sm" data-act="import">Importar</button></div>';
 }
 function glanceStrip(s,d){
+  /* Resumo principal: só os 2 números que dizem o que fazer agora. */
+  return '<div class="glance glance-main">'+
+  '<div><b data-glance="tasks">'+d.tasks.filter(function(x){return x.done}).length+"/"+d.tasks.length+'</b><span>tarefas hoje</span></div>'+
+  '<div><b data-glance="habits">'+d.habitsDone.length+"/"+state.habits.length+'</b><span>hábitos hoje</span></div></div>';
+}
+function glanceExtra(s,d){
+  /* Resumo extra: os outros 3 números continuam existindo — no computador
+     junto ao principal, antes das tarefas; no celular depois das tarefas. */
   var start=addDays(s,-((parseISO(s).getDay()+6)%7)),wk=0;
   for(var i=0;i<7;i++)wk+=score(addDays(start,i));
-  return '<div class="glance">'+
-  '<div><b data-glance="tasks">'+d.tasks.filter(function(x){return x.done}).length+"/"+d.tasks.length+'</b><span>tarefas hoje</span></div>'+
-  '<div><b data-glance="habits">'+d.habitsDone.length+"/"+state.habits.length+'</b><span>hábitos hoje</span></div>'+
+  return '<div class="glance glance-extra">'+
   '<div><b data-glance="planned">'+plannedMinutes(d)+' min</b><span>tempo planejado</span></div>'+
   '<div><b data-glance="week">'+Math.round(wk/7)+'%</b><span>placar da semana</span></div>'+
   '<div><b data-glance="alcohol">'+state.alcoholFree+' dias</b><span>sem álcool</span></div></div>';
