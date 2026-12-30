@@ -229,8 +229,9 @@ main{padding:30px 34px 90px;min-width:0}
 .toast{position:fixed;left:50%;bottom:calc(84px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));transform:translateX(-50%) translateY(20px);
   background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:99px;font-weight:700;opacity:0;pointer-events:none;transition:.3s;z-index:60;max-width:92vw;text-align:center}
 .toast.on{opacity:1;transform:translateX(-50%)}
-.save-error{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#b42318;color:#fff;padding:12px 16px;border-radius:12px;font-weight:700;z-index:70;box-shadow:var(--shadow);display:flex;gap:10px;align-items:center;max-width:92vw;text-align:left}
+.save-error{position:fixed;bottom:calc(96px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));left:50%;transform:translateX(-50%);background:#b42318;color:#fff;padding:12px 16px;border-radius:12px;font-weight:700;z-index:70;box-shadow:var(--shadow);display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:92vw;text-align:left}
 .save-error button{background:#fff;color:#b42318;border:0;border-radius:8px;padding:6px 10px;font-weight:800;flex:none}
+.save-error button.dismiss{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.65)}
 .notice{background:var(--blue-soft);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:.9rem;margin-bottom:16px;line-height:1.45}
 .overdue{border-color:var(--amber);border-width:2px;margin-bottom:16px}
 .overdue-row{display:flex;align-items:center;gap:8px;padding:10px 4px;border-bottom:1px solid var(--line);flex-wrap:wrap}
@@ -289,7 +290,7 @@ main{padding:30px 34px 90px;min-width:0}
   <div class="sheet" id="sheet"></div>
 </div>
 <div class="toast" id="toast"></div>
-<div class="save-error" id="save-error" hidden>⚠️ Não consegui salvar — exporte agora <button data-act="export">Exportar backup</button></div>
+<div class="save-error" id="save-error" hidden>⚠️ Não consegui salvar — exporte agora <button data-act="export">Exportar backup</button><button data-act="dismiss-save-error" class="dismiss">Entendi</button></div>
 <input type="file" id="file-import" accept="application/json,.json" hidden>
 
 <script>
@@ -316,35 +317,92 @@ function freshState(){return {
 }}
 var state=freshState();
 var saveFailed=false;
-var idbTimer=null;
-function showSaveError(){var el=document.getElementById("save-error");if(el)el.hidden=false}
+var saveErrorDismissed=false;
+var idbFlushPending=false;
+function showSaveError(){if(saveErrorDismissed)return;var el=document.getElementById("save-error");if(el)el.hidden=false}
 function hideSaveError(){var el=document.getElementById("save-error");if(el)el.hidden=true}
-function save(){
-  try{localStorage.setItem(LS_KEY,JSON.stringify(state));
-    if(window.PlannerSync)PlannerSync.onLocalSave();
-    if(saveFailed){saveFailed=false;hideSaveError()}
-  }catch(e){
-    saveFailed=true;showSaveError();idbBackup();return;
-  }
-  /* cópia de segurança best-effort em IndexedDB (com debounce, sem travar a tela) */
-  if(idbTimer)clearTimeout(idbTimer);
-  idbTimer=setTimeout(idbBackup,500);
+function dismissSaveError(){saveErrorDismissed=true;hideSaveError()}
+function idbOpen(){
+  return new Promise(function(resolve,reject){
+    try{
+      if(!("indexedDB" in window)||!window.indexedDB){reject(new Error("sem IndexedDB"));return}
+      var req=indexedDB.open("planner-2027-backup-db",1);
+      req.onupgradeneeded=function(){try{req.result.createObjectStore("backups")}catch(e){}};
+      req.onsuccess=function(){resolve(req.result)};
+      req.onerror=function(){reject(req.error||new Error("IndexedDB falhou"))};
+    }catch(e){reject(e)}
+  });
+}
+function idbPutState(){
+  /* Escreve o estado inteiro no IndexedDB. Devolve Promise<boolean>. */
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve){
+      try{
+        var tx=db.transaction("backups","readwrite");
+        var put=tx.objectStore("backups").put({savedAt:new Date().toISOString(),state:state},"state");
+        var done=false;
+        var ok=function(){if(!done){done=true;resolve(true)}};
+        put.onsuccess=ok;tx.oncomplete=ok;
+        put.onerror=function(){resolve(false)};tx.onerror=function(){resolve(false)};
+      }catch(e){resolve(false)}
+    });
+  }).catch(function(){return false});
+}
+function idbGetState(){
+  /* Lê o estado guardado no IndexedDB, ou null se não houver. */
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve){
+      try{
+        var req=db.transaction("backups","readonly").objectStore("backups").get("state");
+        req.onsuccess=function(){var v=req.result;resolve(v&&v.state?v.state:null)};
+        req.onerror=function(){resolve(null)};
+      }catch(e){resolve(null)}
+    });
+  }).catch(function(){return null});
 }
 function idbBackup(){
-  try{
-    if(!("indexedDB" in window)||!window.indexedDB)return;
-    var req=indexedDB.open("planner-2027-backup-db",1);
-    req.onupgradeneeded=function(){try{req.result.createObjectStore("backups")}catch(e){}};
-    req.onsuccess=function(){try{
-      var tx=req.result.transaction("backups","readwrite");
-      tx.objectStore("backups").put({savedAt:new Date().toISOString(),state:state},"state");
-    }catch(e){}};
-    req.onerror=function(){};
-  }catch(e){}
+  /* Cópia de segurança em segundo plano, com debounce, sem travar a tela. */
+  if(idbFlushPending)return;
+  idbFlushPending=true;
+  setTimeout(function(){idbFlushPending=false;idbPutState();},500);
 }
-function load(){try{var raw=localStorage.getItem(LS_KEY);if(!raw)return;var data=JSON.parse(raw);
-  if(data&&typeof data==="object"&&data.days&&data.habits)state=Object.assign(state,data)}catch(e){}}
-load();
+function save(){
+  var lsOk=false;
+  try{localStorage.setItem(LS_KEY,JSON.stringify(state));lsOk=true;
+    if(window.PlannerSync)PlannerSync.onLocalSave();
+    if(saveFailed){saveFailed=false;saveErrorDismissed=false;hideSaveError()}
+  }catch(e){lsOk=false}
+  if(lsOk){idbBackup();return}
+  /* localStorage indisponível (é o caso do Mateus): o IndexedDB vira o
+     armazenamento de verdade. O banner vermelho só aparece se ele
+     também falhar — aí nada conseguiu guardar os dados. */
+  if(idbFlushPending)return;
+  idbFlushPending=true;
+  setTimeout(function(){
+    idbFlushPending=false;
+    idbPutState().then(function(ok){
+      if(ok){if(saveFailed){saveFailed=false;saveErrorDismissed=false;hideSaveError()}}
+      else{saveFailed=true;showSaveError()}
+    });
+  },300);
+}
+function applyStateData(data){if(data&&typeof data==="object"&&data.days&&data.habits)state=Object.assign(state,data)}
+function load(){
+  /* Tentativa síncrona no localStorage; devolve true se achou dados. */
+  try{var raw=localStorage.getItem(LS_KEY);if(!raw)return false;var data=JSON.parse(raw);
+    applyStateData(data);return true}catch(e){return false}}
+var lsHasData=load();
+var bootDone=false;
+function bootLoadIdb(){
+  /* Se o localStorage não tinha dados, tenta o IndexedDB ANTES do primeiro
+     render — senão o primeiro save() apagaria o estado guardado lá. */
+  if(lsHasData){bootDone=true;return Promise.resolve(false)}
+  var timeout=new Promise(function(res){setTimeout(function(){res(null)},1500)});
+  return Promise.race([idbGetState(),timeout]).then(function(data){
+    if(data)applyStateData(data);
+    bootDone=true;return !!data;
+  }).catch(function(){bootDone=true;return false});
+}
 /* D5: nada é movido para hoje sozinho. As atrasadas aparecem num painel
    (overdueItems/overduePanel) e só mudam de lugar quando o usuário decide. */
 function overdueItems(){
@@ -1233,6 +1291,7 @@ document.addEventListener("click",function(ev){
     case "month-prev":ui.month=shiftMonth(ui.month,-1);render();break;
     case "month-next":ui.month=shiftMonth(ui.month,1);render();break;
     case "settings":openSettings();break;
+    case "dismiss-save-error":dismissSaveError();break;
     case "close-sheet":closeSheet();break;
     case "export":exportBackup();break;
     case "import":document.getElementById("file-import").click();break;
@@ -1375,9 +1434,18 @@ document.getElementById("btn-settings").addEventListener("click",openSettings);
 document.getElementById("btn-export").addEventListener("click",exportBackup);
 document.getElementById("btn-import").addEventListener("click",function(){document.getElementById("file-import").click()});
 document.getElementById("overlay").addEventListener("click",function(ev){if(ev.target===this)closeSheet()});
-restoreTimer();
-if(typeof setInterval==="function"){setInterval(checkReminders,30000);checkReminders()}
-render();
+/* Primeiro render: no caminho normal (localStorage com dados) é imediato,
+   como sempre foi. Só quando o localStorage está vazio ou indisponível é
+   que se espera a tentativa de recuperar o estado do IndexedDB — senão o
+   primeiro save() apagaria o estado guardado lá. */
+function boot(){
+  restoreTimer();
+  if(typeof setInterval==="function"){setInterval(checkReminders,30000);checkReminders()}
+  render();
+}
+/* Só espera o IndexedDB quando há um para consultar: sem IndexedDB não há
+   nada a recuperar, então o render é imediato como sempre foi. */
+if(lsHasData||!("indexedDB" in window)||!window.indexedDB){boot()}else{bootLoadIdb().then(boot)}
 </script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
