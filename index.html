@@ -1388,10 +1388,10 @@ function viewMetas(){
     return '<button class="chip" data-goal-idea="'+i+'">+ '+esc(g.name)+'</button>'}).join("")+"</div>"+
   '<p class="small muted" style="margin-top:8px">Criou uma ideia e o alvo não é o seu? Toque no lápis dela e ajuste.</p></section>'+
   '<section class="card" style="margin-top:16px"><div class="card-head"><h3>＋ Nova meta</h3></div>'+
-  '<form class="goal-form" data-goal-form="__cat"><input name="name" placeholder="Nova meta… ex.: Academia 5x por semana" required aria-label="Nome da meta">'+
+  '<form class="goal-form" data-goal-form="__cat"><input name="name" style="grid-column:1/-1" placeholder="Nova meta… ex.: Academia 5x por semana" required aria-label="Nome da meta">'+
   '<input name="target" type="number" min="1" placeholder="Alvo" required aria-label="Número alvo">'+
   '<input name="unit" placeholder="Unidade" aria-label="Unidade">'+
-  '<select name="cat" aria-label="Categoria">'+CATS.map(function(c){return '<option>'+c[0]+'</option>'}).join("")+'</select>'+
+  '<select name="cat" style="grid-column:1/-1" aria-label="Categoria">'+CATS.map(function(c){return '<option>'+c[0]+'</option>'}).join("")+'</select>'+
   '<input name="weekly" placeholder="Passo semanal… ex.: treinar 5x toda semana" aria-label="Passo semanal" style="grid-column:1/-1">'+
   '<button class="btn primary" type="submit" style="grid-column:1/-1">Criar meta</button></form></section>';
 }
