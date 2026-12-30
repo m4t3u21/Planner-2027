@@ -36,12 +36,12 @@
   /*    sincronização fica DESLIGADA e o planner segue 100% local.        */
   /* ------------------------------------------------------------------ */
   var FIREBASE_CONFIG = {
-    apiKey: "COLE_AQUI_SUA_API_KEY",
-    authDomain: "COLE_AQUI_SEU_AUTH_DOMAIN",
-    projectId: "COLE_AQUI_SEU_PROJECT_ID",
-    storageBucket: "COLE_AQUI_SEU_STORAGE_BUCKET",
-    messagingSenderId: "COLE_AQUI_SEU_MESSAGING_SENDER_ID",
-    appId: "COLE_AQUI_SEU_APP_ID"
+    apiKey: "AIzaSyBxKZY25fzBC3H5a24U_yjTHsOW5ZHy718",
+    authDomain: "planner-2027-dafc6.firebaseapp.com",
+    projectId: "planner-2027-dafc6",
+    storageBucket: "planner-2027-dafc6.firebasestorage.app",
+    messagingSenderId: "1065498613152",
+    appId: "1:1065498613152:web:6afa7177eb6190903c80c5"
   };
 
   /* Versão do SDK compat usada (fixa, para o comportamento não mudar
