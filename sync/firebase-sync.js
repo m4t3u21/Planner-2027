@@ -72,6 +72,19 @@
   var lastSentJSON = "";       // JSON do último state enviado à nuvem
   var syncStatus = "not-configured"; // not-configured|logged-out|synced|syncing|offline|error|awaiting-first-sync
   var syncError = "";
+  /* Persistência da sessão do Auth: LOCAL (padrão) grava a sessão no
+     aparelho; SESSION só dura na aba; NONE é só memória (morre ao
+     fechar/recarregar). No celular do Mateus o localStorage FALHA
+     (banner vermelho) — sem setPersistence explícito, o Firebase
+     assume LOCAL e, se a gravação falha, o redirect volta do Google
+     sem sessão e ninguém fica sabendo (getRedirectResult engolido). */
+  var authPersistence = "desconhecida"; // desconhecida|local|session|memoria|indisponivel
+  var authPersistencePromise = null;
+  /* Diagnóstico do último login: visível em Ajustes para o Mateus (e
+     para mim) ver o que aconteceu sem abrir console. */
+  var loginDiag = null; // {at, kind, result, error, user}
+  var LS_LOGIN_DIAG_KEY = "planner-2027-login-diagnostico";
+  var LS_REDIRECT_PENDING_KEY = "planner-2027-redirect-pendente";
   var migrationDoneForUid = null;
   var migrationDoneMem = {}; // decisão por UID (localStorage pode falhar)
   var lastSyncedAt = 0;      // Date.now() da última confirmação da nuvem
@@ -147,6 +160,118 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Diagnóstico do login + persistência da sessão (ver §7 e §5).         */
+  /* ------------------------------------------------------------------ */
+  function recordLoginDiag(patch) {
+    var d = loginDiag || {};
+    if (patch) {
+      Object.keys(patch).forEach(function (k) { d[k] = patch[k]; });
+    }
+    d.at = new Date().toISOString();
+    d.persistence = authPersistence;
+    loginDiag = d;
+    try { localStorage.setItem(LS_LOGIN_DIAG_KEY, JSON.stringify(d)); } catch (e) {}
+    if (typeof window.idbPut === "function") {
+      try { window.idbPut("login-diag", d); } catch (e2) {}
+    }
+    updateSyncUI();
+  }
+
+  function restoreLoginDiag() {
+    try {
+      var raw = localStorage.getItem(LS_LOGIN_DIAG_KEY);
+      if (raw) { loginDiag = JSON.parse(raw); return; }
+    } catch (e) {}
+    if (typeof window.idbGet === "function") {
+      try {
+        window.idbGet("login-diag").then(function (v) {
+          if (v && typeof v === "object") { loginDiag = v; updateSyncUI(); }
+        }).catch(function () {});
+      } catch (e2) {}
+    }
+  }
+
+  /* Tenta LOCAL, cai para SESSION, cai para memória (NONE). Devolve o
+     nível que realmente grudou. Sem setPersistence no SDK mockado
+     (testes), assume o padrão LOCAL do Firebase. */
+  function ensureAuthPersistence() {
+    if (authPersistencePromise) return authPersistencePromise;
+    authPersistencePromise = new Promise(function (resolve) {
+      if (!auth || typeof auth.setPersistence !== "function" ||
+          !window.firebase.auth || !window.firebase.auth.Auth ||
+          !window.firebase.auth.Auth.Persistence) {
+        authPersistence = "local"; // SDK padrão (ou mock de teste)
+        resolve("local");
+        return;
+      }
+      var P = window.firebase.auth.Auth.Persistence;
+      var levels = [
+        { name: "local", value: P.LOCAL },
+        { name: "session", value: P.SESSION },
+        { name: "memoria", value: P.NONE }
+      ];
+      var chain = Promise.resolve(null);
+      levels.forEach(function (lv) {
+        chain = chain.then(function (ok) {
+          if (ok) return ok;
+          return auth.setPersistence(lv.value).then(function () { return lv.name; })
+            .catch(function () { return null; });
+        });
+      });
+      chain.then(function (ok) {
+        authPersistence = ok || "indisponivel";
+        resolve(authPersistence);
+      });
+    });
+    return authPersistencePromise;
+  }
+
+  /* Marcador "saí para o Google e ainda não voltei": prova que houve um
+     redirect, para a volta sem sessão não ser confundida com "nunca
+     tentou entrar". Vai para localStorage E IndexedDB (o primeiro falha
+     no celular do Mateus). */
+  function markRedirectPending() {
+    var v = { at: Date.now(), kind: "redirect" };
+    try { localStorage.setItem(LS_REDIRECT_PENDING_KEY, JSON.stringify(v)); } catch (e) {}
+    if (typeof window.idbPut === "function") {
+      try { window.idbPut("redirect-pendente", v); } catch (e2) {}
+    }
+  }
+  function clearRedirectPending() {
+    try { localStorage.removeItem(LS_REDIRECT_PENDING_KEY); } catch (e) {}
+    if (typeof window.idbPut === "function") {
+      try { window.idbPut("redirect-pendente", null); } catch (e2) {}
+    }
+  }
+  function readRedirectPendingAsync() {
+    var lsFailed = false;
+    try {
+      var raw = localStorage.getItem(LS_REDIRECT_PENDING_KEY);
+      if (raw) return Promise.resolve(JSON.parse(raw));
+    } catch (e) { lsFailed = true; }
+    /* localStorage funciona e não há marcador: não houve redirect — não
+       precisa consultar o IndexedDB (evita até 1 s de atraso no
+       carregamento e na escuta do login). Só com o localStorage quebrado
+       o marcador pode estar só no IndexedDB. */
+    if (!lsFailed) return Promise.resolve(null);
+    if (typeof window.idbGet !== "function") return Promise.resolve(null);
+    var timeout = new Promise(function (res) { setTimeout(function () { res(null); }, 1000); });
+    return Promise.race([window.idbGet("redirect-pendente").catch(function () { return null; }), timeout]);
+  }
+
+  function friendlyAuthError(code, err) {
+    if (code === "auth/unauthorized-domain") return "Este domínio não está autorizado no Firebase (domínios autorizados).";
+    if (code === "auth/operation-not-supported-in-this-environment") return "Este navegador não suporta o login do Google aqui.";
+    if (code === "auth/web-storage-unsupported") return "O armazenamento deste navegador está bloqueado — o login não consegue gravar a sessão.";
+    if (code === "auth/popup-blocked") return "O popup do login foi bloqueado pelo navegador.";
+    if (code === "auth/popup-closed-by-user") return "Você fechou a janela do login antes de terminar.";
+    if (code === "auth/cancelled-popup-request") return "O login foi cancelado.";
+    if (code === "auth/network-request-failed") return "Sem internet para falar com o Google agora.";
+    if (err && err.message) return err.message;
+    return "Não consegui entrar com o Google.";
+  }
+
+  /* ------------------------------------------------------------------ */
   /* 4. "Está configurado?" — sem config válida, nada quebra.             */
   /* ------------------------------------------------------------------ */
   function isConfigured() {
@@ -205,11 +330,38 @@
           setStatus("error", "Não consegui ativar o modo offline.");
         }
       });
-      auth.onAuthStateChanged(onAuthChanged);
-      /* Se o login por redirect (celular) acabou de voltar, o resultado
-         chega aqui; erro de redirect não pode travar o planner. */
-      auth.getRedirectResult().catch(function () { /* ignora: onAuthStateChanged decide */ });
-      return true;
+      /* 1) Descobre onde a sessão consegue ser gravada (LOCAL → SESSION
+         → memória). 2) Lê o marcador de redirect (o Google devolveu?).
+         3) Só então escuta o login e trata o resultado do redirect —
+         antes o erro era engolido e a volta sem sessão parecia
+         "nunca tentou entrar". */
+      return ensureAuthPersistence().then(function () {
+        return readRedirectPendingAsync();
+      }).then(function (redirectPending) {
+        auth.onAuthStateChanged(onAuthChanged);
+        return auth.getRedirectResult().then(function (res) {
+          if (res && res.user) {
+            recordLoginDiag({ kind: "redirect", result: "ok", user: res.user.email || res.user.displayName || "", error: "" });
+            clearRedirectPending();
+          } else if (redirectPending) {
+            /* O usuário fez o login no Google e voltou, mas não há
+               sessão: o armazenamento não deixou gravar. Isso era o
+               "não sincroniza" silencioso do Mateus. */
+            recordLoginDiag({ kind: "redirect", result: "sessao-nao-persistiu", user: "",
+              error: "O Google confirmou o login, mas a sessão não ficou gravada neste navegador (armazenamento bloqueado)." });
+            clearRedirectPending();
+            setStatus("error", "Entrei no Google, mas a sessão não ficou gravada — o armazenamento deste navegador está bloqueado. Veja o diagnóstico em Ajustes.");
+          }
+        }).catch(function (err) {
+          var code = (err && err.code) || "";
+          var msg = friendlyAuthError(code, err);
+          recordLoginDiag({ kind: "redirect", result: "falhou", user: "", error: (code ? code + " — " : "") + msg });
+          if (redirectPending) {
+            clearRedirectPending();
+            setStatus("error", msg);
+          }
+        }).then(function () { return true; });
+      });
     }).catch(function (err) {
       setStatus("error", "Não consegui carregar o Firebase. O planner segue local.");
       return false;
@@ -250,29 +402,72 @@
       return;
     }
     if (!auth) { toast("O Firebase ainda está carregando — tente de novo em instantes."); return; }
-    var provider = new window.firebase.auth.GoogleAuthProvider();
+    /* A escolha redirect/popup depende de onde a sessão consegue ser
+       gravada — espera a detecção terminar (na prática já terminou no
+       carregamento da página). */
+    (authPersistencePromise || Promise.resolve()).then(function () {
+      doLogin(new window.firebase.auth.GoogleAuthProvider());
+    });
+  }
+
+  function doLogin(provider) {
     setStatus("syncing");
+    /* Sem armazenamento para sessão, o redirect NÃO funciona (ele
+       precisa gravar a volta do Google): o popup mantém a sessão na
+       memória desta aba — funciona, mas morre ao fechar a aba. O
+       usuário vê isso no diagnóstico em Ajustes. */
+    if (authPersistence === "memoria" || authPersistence === "indisponivel") {
+      recordLoginDiag({ kind: "popup", result: "tentando", user: "",
+        error: "Armazenamento bloqueado — tentando entrar por popup; a sessão só dura enquanto esta aba estiver aberta." });
+      signInPopup(provider);
+      return;
+    }
     /* No celular o popup costuma ser bloqueado ou quebrar a sessão; lá o
        redirect é o caminho confiável. No computador o popup é melhor
        (não recarrega a página). Se o popup falhar, cai para redirect. */
     if (isMobile()) {
-      auth.signInWithRedirect(provider).catch(function () {
-        setStatus("error", "Não consegui abrir o login do Google.");
+      recordLoginDiag({ kind: "redirect", result: "tentando", user: "", error: "" });
+      markRedirectPending();
+      auth.signInWithRedirect(provider).catch(function (err) {
+        clearRedirectPending();
+        var msg = friendlyAuthError(err && err.code, err);
+        recordLoginDiag({ kind: "redirect", result: "falhou", user: "", error: ((err && err.code) ? err.code + " — " : "") + msg });
+        setStatus("error", msg);
       });
       return;
     }
+    recordLoginDiag({ kind: "popup", result: "tentando", user: "", error: "" });
+    signInPopup(provider);
+  }
+
+  function signInPopup(provider) {
     auth.signInWithPopup(provider).catch(function (err) {
       var code = (err && err.code) || "";
       if (code === "auth/popup-blocked" || code === "auth/popup-closed-by-user" ||
           code === "auth/cancelled-popup-request" || code === "auth/operation-not-supported-in-this-environment") {
-        auth.signInWithRedirect(provider).catch(function () {
-          setStatus("error", "Não consegui abrir o login do Google.");
-        });
+        /* Popup não deu: tenta o redirect, se a sessão puder ser gravada. */
+        if (authPersistence === "local" || authPersistence === "session") {
+          recordLoginDiag({ kind: "redirect", result: "tentando", user: "", error: "" });
+          markRedirectPending();
+          auth.signInWithRedirect(provider).catch(function (err2) {
+            clearRedirectPending();
+            var msg2 = friendlyAuthError(err2 && err2.code, err2);
+            recordLoginDiag({ kind: "redirect", result: "falhou", user: "", error: ((err2 && err2.code) ? err2.code + " — " : "") + msg2 });
+            setStatus("error", msg2);
+          });
+        } else {
+          var msg0 = friendlyAuthError(code, err);
+          recordLoginDiag({ kind: "popup", result: "falhou", user: "", error: (code ? code + " — " : "") + msg0 });
+          setStatus("error", msg0);
+        }
       } else if (code === "auth/unauthorized-domain") {
+        recordLoginDiag({ kind: "popup", result: "falhou", user: "", error: code + " — Este domínio não está autorizado no Firebase (domínios autorizados)." });
         setStatus("error", "Este domínio não está autorizado no Firebase (domínios autorizados).");
         toast("Domínio não autorizado no Firebase. Veja FIREBASE_SETUP.md.");
       } else {
-        setStatus("error", "Não consegui entrar com o Google.");
+        var msg = friendlyAuthError(code, err);
+        recordLoginDiag({ kind: "popup", result: "falhou", user: "", error: (code ? code + " — " : "") + msg });
+        setStatus("error", msg);
       }
     });
   }
@@ -432,7 +627,17 @@
     pendingLocal = false;
     cloudUploadAllowed = false;
     migrationResolved = false;
-    if (!user) { setStatus("logged-out"); updateSyncUI(); return; }
+    if (!user) {
+      /* A volta de um redirect falho já registrou erro + diagnóstico:
+         o disparo inicial de null não pode apagar esse erro e voltar
+         para "desligada" como se nada tivesse acontecido. */
+      if (loginDiag && (loginDiag.result === "falhou" || loginDiag.result === "sessao-nao-persistiu")) {
+        var ageMs = Date.now() - new Date(loginDiag.at || 0).getTime();
+        if (ageMs < 60000 && syncStatus === "error") { updateSyncUI(); return; }
+      }
+      setStatus("logged-out"); updateSyncUI(); return;
+    }
+    recordLoginDiag({ kind: loginDiag && loginDiag.kind ? loginDiag.kind : "login", result: "ok", user: user.email || user.displayName || "", error: "" });
     setStatus("syncing");
     updateSyncUI();
     /* Migração (uma vez por usuário/aparelho) e depois a escuta contínua. */
@@ -822,6 +1027,33 @@
     catch (e) { return ""; }
   }
 
+  /* Diagnóstico do login, visível em Ajustes → Sincronização (e na
+     sidebar): última tentativa, resultado, erro e onde a sessão é
+     gravada. Sem isso, um login que falha volta para "desligada" e
+     ninguém sabe o porquê. */
+  function loginDiagHTML() {
+    var d = loginDiag;
+    if (!d) return "";
+    var when = "";
+    try { when = new Date(d.at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); } catch (e) {}
+    var resultTxt = d.result === "ok" ? "Entrou como " + (d.user || "") :
+      d.result === "tentando" ? "Tentando entrar…" :
+      d.result === "sessao-nao-persistiu" ? "O login confirmou, mas a sessão não ficou gravada" :
+      d.result === "falhou" ? "Falhou" : String(d.result || "");
+    var pers = d.persistence === "local" ? "Sessão salva neste aparelho" :
+      d.persistence === "session" ? "Sessão só nesta aba — fechou, sai" :
+      d.persistence === "memoria" ? "Sessão só na memória desta aba — feche a aba e terá que entrar de novo" :
+      d.persistence === "indisponivel" ? "Sem armazenamento para guardar a sessão neste navegador" : "";
+    var html = '<div class="small" style="border-top:1px solid var(--line);padding-top:8px;margin-top:4px;line-height:1.45">' +
+      "<b>Diagnóstico do login</b><br>Última tentativa: " + esc(when) + " · " + esc(resultTxt);
+    if (d.error) html += '<br><span style="color:var(--grena)">' + esc(d.error) + "</span>";
+    if (pers) html += '<br><span class="muted">' + esc(pers) + "</span>";
+    if (d.persistence === "memoria" || d.persistence === "indisponivel") {
+      html += '<br><span class="muted">Se o armazenamento continuar bloqueado: saia do modo anônimo/privado, libere cookies e dados do site para m4t3u21.github.io, ou tente outro navegador.</span>';
+    }
+    return html + "</div>";
+  }
+
   /* Selo de sincronização da tela Hoje: fica sempre visível no celular
      (a #sync-box da sidebar some em telas ≤900px) e mostra e-mail e hora
      da última sincronização. É redesenhado a cada updateSyncUI e a cada
@@ -863,7 +1095,7 @@
     if (!currentUser) {
       return '<div style="display:flex;flex-direction:column;gap:8px">' +
         '<button class="btn sm" data-act="sync-login">☁️ Entrar com Google para sincronizar</button>' +
-        statusLine() + "</div>";
+        statusLine() + loginDiagHTML() + "</div>";
     }
     return '<div style="display:flex;flex-direction:column;gap:8px">' +
       '<div style="display:flex;align-items:center;gap:8px">' + userPhoto() +
@@ -873,7 +1105,7 @@
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="btn sm" data-act="sync-logout">Sair</button>' +
       ((pendingLocal || syncStatus === "awaiting-first-sync") ? '<button class="btn sm" data-act="sync-send-now">Enviar agora</button>' : "") +
-      "</div></div>";
+      "</div>" + loginDiagHTML() + "</div>";
   }
 
   /* (Re)desenha a caixa na sidebar. A integração cria <div id="sync-box">
@@ -968,6 +1200,7 @@
   /* ------------------------------------------------------------------ */
   function init() {
     restoreDeviceIdFromIdb();
+    restoreLoginDiag();
     getDeviceId();
     updateSyncUI(); // mostra a caixa mesmo sem configuração
     if (isConfigured()) { initFirebase().then(function () { updateSyncUI(); }); }
@@ -994,6 +1227,8 @@
     firstName: firstName,
     updateSyncUI: updateSyncUI,
     getCurrentUser: function () { return currentUser; },
+    getLoginDiag: function () { return loginDiag; },
+    getAuthPersistence: function () { return authPersistence; },
     /* Só para testes (ver TEST_PLAN.md) — não usar no planner. */
     _internals: {
       FIREBASE_CONFIG: FIREBASE_CONFIG,
