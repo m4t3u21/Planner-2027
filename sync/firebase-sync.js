@@ -772,6 +772,37 @@
     return currentUser.displayName || currentUser.email || "Você";
   }
 
+  /* Primeiro nome do perfil do Google (displayName); sem nome, a parte
+     antes do @ do e-mail. Sem login, devolve "". */
+  function firstName() {
+    if (!currentUser) return "";
+    var n = (currentUser.displayName || "").trim();
+    if (n) return n.split(/\s+/)[0];
+    var e = (currentUser.email || "").trim();
+    if (e) return e.split("@")[0];
+    return "";
+  }
+
+  /* Saudação da Hoje: "Olá, Mateus · Sincronizado ✓ · às 00:52".
+     Sem login, só "Olá" — nunca inventa nome. É redesenhada por
+     updateSyncUI, então muda na hora do login, sem recarregar. */
+  function greetingHTML() {
+    if (!isConfigured()) return "Olá 👋";
+    if (!currentUser) {
+      return syncStatus === "syncing" ? "Olá · Sincronizando…" : "Olá 👋";
+    }
+    var n = firstName();
+    var base = n ? "Olá, " + esc(n) : "Olá";
+    if (syncStatus === "synced") {
+      return base + " · Sincronizado ✓" + (lastSyncedAt ? " · às " + fmtSyncTime(lastSyncedAt) : "");
+    }
+    if (syncStatus === "syncing") return base + " · Sincronizando…";
+    if (syncStatus === "awaiting-first-sync") return base + " · Logado — nada enviado ainda";
+    if (syncStatus === "offline") return base + " · Offline — sincroniza quando voltar";
+    if (syncStatus === "error") return base + " · Erro ao sincronizar — tente de novo";
+    return base;
+  }
+
   function userPhoto() {
     if (!currentUser || !currentUser.photoURL) return "";
     return '<img src="' + esc(currentUser.photoURL) + '" alt="" style="width:28px;height:28px;border-radius:50%;object-fit:cover;flex:none">';
@@ -798,17 +829,26 @@
   function syncBadgeHTML() {
     if (!isConfigured()) return "";
     if (!currentUser) {
+      /* Durante o login (popup/redirect) o usuário ainda é null, mas o
+         status já é "syncing": mostra isso na hora, em vez de continuar
+         dizendo que a sincronização está desligada. */
+      if (syncStatus === "syncing") {
+        return '<div class="sync-badge"><span>🔄 <b>Sincronizando…</b> · Abrindo o login do Google…</span></div>';
+      }
       return '<div class="sync-badge"><span>☁️ <b>Sincronização desligada</b> · entre com o Google pra ver o planner em todos os aparelhos</span>' +
         '<button class="btn sm" data-act="sync-login">Entrar com Google</button></div>';
     }
     var t = currentStatusText();
     var dot = syncStatus === "synced" ? "🟢" : syncStatus === "syncing" ? "🔄" :
       syncStatus === "offline" ? "📴" : syncStatus === "error" ? "🔴" : "☁️";
-    var last = lastSyncedAt ? " · última sync " + fmtSyncTime(lastSyncedAt) : "";
+    var last = syncStatus === "synced" && lastSyncedAt ? " · última sync " + fmtSyncTime(lastSyncedAt) : "";
+    var err = syncStatus === "error" && syncError ? " · " + syncError : "";
+    var name = firstName();
+    var who = name ? "Olá, " + esc(name) : esc(userLabel());
     var send = (pendingLocal || syncStatus === "awaiting-first-sync")
       ? '<button class="btn sm" data-act="sync-send-now">Enviar agora</button>' : "";
     return '<div class="sync-badge"><span>' + dot + " <b>" + esc(t.label) + "</b> · " +
-      esc(currentUser.email || userLabel()) + esc(last) + "</span>" +
+      who + esc(last) + esc(err) + "</span>" +
       '<span style="display:flex;gap:6px;flex-wrap:wrap">' + send +
       '<button class="btn sm" data-act="sync-logout">Sair</button></span></div>';
   }
@@ -848,6 +888,11 @@
       foot.insertBefore(box, foot.firstChild);
     }
     box.innerHTML = syncBoxHTML();
+    /* Saudação da Hoje ("Olá, Mateus · Sincronizado ✓"): fica no hero,
+       que o render() recria — redesenha aqui também, então o login
+       aparece na hora, sem trocar de aba. */
+    var greet = $("greeting-line");
+    if (greet) greet.innerHTML = greetingHTML();
     /* Selo da tela Hoje (some em telas pequenas se não for redesenhado
        aqui — o render() do planner recria o main). */
     var badge = $("sync-badge-hoje");
@@ -945,6 +990,8 @@
     getStatus: currentStatusText,
     syncBoxHTML: syncBoxHTML,
     syncBadgeHTML: syncBadgeHTML,
+    greetingHTML: greetingHTML,
+    firstName: firstName,
     updateSyncUI: updateSyncUI,
     getCurrentUser: function () { return currentUser; },
     /* Só para testes (ver TEST_PLAN.md) — não usar no planner. */
