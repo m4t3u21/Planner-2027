@@ -260,6 +260,7 @@ main{padding:30px 34px 90px;min-width:0}
       <div><b>Planner 2027</b><span id="brand-sub">seu ano, um dia de cada vez</span></div></div>
     <nav id="nav" aria-label="Seções do planner"></nav>
     <div class="side-foot">
+      <div id="sync-box"></div>
       <button class="btn sm" id="btn-settings">⚙ Ajustes e metas diárias</button>
       <button class="btn sm" id="btn-export">Exportar backup</button>
       <button class="btn sm" id="btn-import">Importar backup</button>
@@ -302,6 +303,7 @@ function showSaveError(){var el=document.getElementById("save-error");if(el)el.h
 function hideSaveError(){var el=document.getElementById("save-error");if(el)el.hidden=true}
 function save(){
   try{localStorage.setItem(LS_KEY,JSON.stringify(state));
+    if(window.PlannerSync)PlannerSync.onLocalSave();
     if(saveFailed){saveFailed=false;hideSaveError()}
   }catch(e){
     saveFailed=true;showSaveError();idbBackup();return;
@@ -428,7 +430,8 @@ function simpleVersionNotice(){
   return '<div class="notice">📎 <b>Versão simples para compartilhar por link.</b> '+
   'Seus dados ficam salvos só neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. '+
   'Esta versão não tem matriz de Eisenhower nem objetivos semanais (essas funções só existem na versão do Muse). '+
-  'Para levar seus dados para outro aparelho, use <b>Exportar backup</b> e <b>Importar backup</b> em Ajustes.</div>';
+  'Para levar seus dados para outro aparelho, use <b>Exportar backup</b> e <b>Importar backup</b> em Ajustes.'+
+  (window.PlannerSync?PlannerSync.versionNoticeExtra():"")+'</div>';
 }
 function overduePanel(){
   var items=overdueItems(),total=items.length,html="";
@@ -769,6 +772,9 @@ function openSettings(){
   numField("set-pages","Meta de leitura (páginas/dia)",t.pages)+numField("set-workouts","Treinos por semana",t.workoutsWeek)+
   '</div><button class="btn primary" data-act="save-settings" style="width:100%">Salvar ajustes</button>'+
   '<hr style="border:0;border-top:1px solid var(--line);margin:20px 0">'+
+  '<h3 style="margin-bottom:8px">Sincronização entre aparelhos</h3>'+
+  '<div id="sync-settings-box" style="margin-bottom:16px">'+(window.PlannerSync?PlannerSync.syncBoxHTML():"")+'</div>'+
+  '<hr style="border:0;border-top:1px solid var(--line);margin:20px 0">'+
   '<h3 style="margin-bottom:8px">Backup dos seus dados</h3>'+
   simpleVersionNotice()+
   '<p class="small muted" style="margin-bottom:12px">Seus dados ficam salvos automaticamente neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. Exporte um arquivo pra levar tudo pra outro aparelho ou guardar uma cópia. Antes de importar, seus dados atuais são guardados numa cópia de segurança e dá pra desfazer a importação depois.</p>'+
@@ -1035,5 +1041,9 @@ document.getElementById("btn-import").addEventListener("click",function(){docume
 document.getElementById("overlay").addEventListener("click",function(ev){if(ev.target===this)closeSheet()});
 render();
 </script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="sync/firebase-sync.js"></script>
 </body>
 </html>
