@@ -1902,7 +1902,11 @@ function render(keepScroll){
   if(window.PlannerSync&&PlannerSync.updateSyncUI){try{PlannerSync.updateSyncUI()}catch(e){}}
   if(!keepScroll)window.scrollTo(0,0);
 }
-function rerenderKeepScroll(){var y=window.scrollY;if(window.matchMedia("(min-width:901px)").matches)render(true);else render();window.scrollTo(0,y)}
+/* Re-render sem piscar: render(true) não repete a animação de entrada
+   (.view, 0.25s) nem rola para o topo. Antes, no celular (≤900px) usava
+   render() puro — a tela pulava para o topo e piscava a cada atualização
+   remota e a cada exclusão (30/12/2026). */
+function rerenderKeepScroll(){var y=window.scrollY;render(true);window.scrollTo(0,y)}
 
 /* ============ atualização em vigor (sem piscar) ============
    Antes, cada toque num stepper recriava o #main inteiro (innerHTML) e

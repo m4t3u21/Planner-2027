@@ -850,6 +850,42 @@
   /* ------------------------------------------------------------------ */
   /* 11. Tempo real (onSnapshot)                                           */
   /* ------------------------------------------------------------------ */
+  /* Redesenho após atualização remota, sem piscar (30/12/2026):
+     render() recria o #main inteiro, rola para o topo e repete a
+     animação de entrada (.view, 0.25s) — a tela pisca como se
+     recarregasse quando o outro aparelho muda algo. Quando só os
+     números da Hoje mudaram, atualiza em vigor (sem recriar nada);
+     senão, re-render mantendo a rolagem e sem animação. `beforeJSON`
+     é o JSON do state de antes da aplicação remota. */
+  function stableJSON(v) {
+    if (v === null || typeof v !== "object") return JSON.stringify(v);
+    if (Array.isArray(v)) return "[" + v.map(stableJSON).join(",") + "]";
+    return "{" + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ":" + stableJSON(v[k]); }).join(",") + "}";
+  }
+  function onlyMetricsChanged(beforeJSON) {
+    try {
+      var before = JSON.parse(beforeJSON || "null");
+      var after = window.state;
+      if (!before || !after) return false;
+      var iso = (window.ui && window.ui.date) || null;
+      if (!iso) return false;
+      var b = JSON.parse(JSON.stringify(before));
+      var a = JSON.parse(JSON.stringify(after));
+      var fields = ["water", "sleep", "protein", "focus", "pages", "workout"];
+      if (b.days && b.days[iso]) fields.forEach(function (f) { delete b.days[iso][f]; });
+      if (a.days && a.days[iso]) fields.forEach(function (f) { delete a.days[iso][f]; });
+      return stableJSON(b) === stableJSON(a);
+    } catch (e) { return false; }
+  }
+  function renderRemote(beforeJSON) {
+    if (onlyMetricsChanged(beforeJSON)) {
+      try { if (typeof window.refreshHojeLive === "function" && window.refreshHojeLive()) return; } catch (e) {}
+    }
+    if (typeof window.rerenderKeepScroll === "function") {
+      try { window.rerenderKeepScroll(); return; } catch (e) {}
+    }
+    if (typeof window.render === "function") window.render();
+  }
   function startListening() {
     var ref = docRef();
     if (!ref) return;
@@ -887,11 +923,13 @@
          nesse caso MESCLA em vez de substituir. */
       if (pendingLocal) {
         if (typeof window.mergeState === "function") {
+          var beforeJSON = "";
+          try { beforeJSON = JSON.stringify(window.state); } catch (e) {}
           applyingRemote = true;
           try { window.mergeState(data.state); } finally { applyingRemote = false; }
           if (typeof window.save === "function") window.save();
           scheduleCloudSave(); // envia o resultado mesclado
-          if (typeof window.render === "function") window.render();
+          renderRemote(beforeJSON);
           toast("Mudança de outro aparelho mesclada com as suas ✓");
         } else {
           applyRemoteState(data.state, data);
@@ -913,6 +951,8 @@
      applyingRemote for true, onLocalSave() não agenda envio à nuvem. */
   function applyRemoteState(remoteState, cloudDoc) {
     if (!remoteState || typeof remoteState !== "object") return;
+    var beforeJSON = "";
+    try { beforeJSON = JSON.stringify(window.state); } catch (e) {}
     applyingRemote = true;
     try {
       var fresh = (typeof window.freshState === "function") ? window.freshState() : {};
@@ -924,7 +964,7 @@
       }
       pendingLocal = false;
       if (typeof window.save === "function") window.save(); // salva local (sem eco: trava ligada)
-      if (typeof window.render === "function") window.render();
+      renderRemote(beforeJSON);
     } finally {
       applyingRemote = false;
     }
