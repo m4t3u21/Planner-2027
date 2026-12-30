@@ -313,9 +313,9 @@ main{padding:30px 34px 90px;min-width:0}
 .catbar .amt{text-align:right;font-family:"IBM Plex Mono",monospace;font-weight:700}
 
 /* ---------- mês ---------- */
-.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
 .cal .dow{text-align:center;font-size:.72rem;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:4px 0}
-.cal button{aspect-ratio:1.15;border:1px solid var(--line);background:var(--surface);border-radius:12px;font-weight:700;position:relative;padding:4px}
+.cal button{min-width:0;padding-left:2px;padding-right:2px;aspect-ratio:1.15;border:1px solid var(--line);background:var(--surface);border-radius:12px;font-weight:700;position:relative;padding:4px}
 .cal button.off{opacity:.32}
 .cal button.today{border-color:var(--verde);border-width:2px}
 .cal button .dot{position:absolute;left:50%;bottom:7px;transform:translateX(-50%);width:8px;height:8px;border-radius:99px}
@@ -1102,7 +1102,7 @@ function weekGoalsEdit(){
   if(!state.weekGoals[k])state.weekGoals[k]=[];
   return state.weekGoals[k];
 }
-var WEEK_GOAL_SUGGESTIONS=["Treinar 4x essa semana","Ler 50 páginas","Guardar R$ 200"];
+function weekGoalSuggestions(){return ["Treinar "+state.targets.workoutsWeek+"x essa semana","Ler "+(state.targets.pages*7)+" páginas","Guardar R$ 200"]}
 function weekGoalsCard(){
   var list=weekGoals(),done=list.filter(function(g){return g.done}).length;
   return '<section class="card" style="margin-top:16px"><div class="card-head"><h3>🎯 Objetivos da semana</h3>'+
@@ -1114,7 +1114,7 @@ function weekGoalsCard(){
     :'<div class="empty"><b>Nenhum objetivo nesta semana</b>Escolha uma sugestão ou escreva o seu.</div>')+
   '<form class="add-row" id="week-goal-form" style="margin-top:12px"><input id="week-goal-input" placeholder="Novo objetivo da semana…" autocomplete="off" aria-label="Novo objetivo da semana">'+
   '<button class="btn primary" type="submit">Adicionar</button></form>'+
-  '<div class="suggest">'+WEEK_GOAL_SUGGESTIONS.map(function(s){
+  '<div class="suggest">'+weekGoalSuggestions().map(function(s){
     return '<button class="chip" data-week-goal-suggest="'+esc(s)+'">+ '+esc(s)+"</button>"}).join("")+"</div></section>";
 }
 
@@ -1249,6 +1249,7 @@ function viewSemana(){
   (ui.weekOffset!==0?'<button class="btn sm primary" data-act="week-now">Esta semana</button>':"")+
   '<button class="btn sm" data-act="week-next">Próxima →</button></div></div>'+
   '<section class="card week-summary"><b>'+summary+'</b><span class="small muted">O % é o placar do dia: água, sono, proteína, foco, leitura, treino, tarefas e hábitos.</span></section>'+
+  weekGoalsCard()+upcomingCard()+
   '<div class="week-list">'+days.map(function(s,i){var sc=score(s),future=s>today;
     var lvl=future?"futuro":sc>=70?"bom":sc>=40?"meio":sc>=1?"fraco":"vazio";
     var word=future?"ainda não chegou":sc>=70?"dia bom":sc>=40?"metade do dia":sc>=1?"dia fraco":"nada registrado";
@@ -1257,12 +1258,12 @@ function viewSemana(){
     '<span class="dr-day"><span class="dr-dow">'+names[i]+(s===today?" · Hoje":"")+'</span><span class="dr-dnum">'+parseISO(s).getDate()+'</span></span>'+
     '<span class="dr-bar"><i style="width:'+((future||sc===0)?0:sc)+'%"></i></span>'+
     '<span class="dr-val"><b>'+val+'</b><span class="dr-word">'+word+'</span></span></button>'}).join("")+'</div>'+
-  '<div class="grid totals">'+
+    '<div class="grid totals">'+
   stat("Placar médio",Math.round(tot.score/7)+"%")+stat("Treinos",tot.workouts+" / "+state.targets.workoutsWeek)+
   stat("Sono médio",(tot.sleep/7).toLocaleString("pt-BR",{maximumFractionDigits:1})+" h")+stat("Água na semana",(tot.water/1000).toLocaleString("pt-BR",{maximumFractionDigits:1})+" L")+
   stat("Foco total",Math.floor(tot.focus/60)+"h"+String(tot.focus%60).padStart(2,"0"))+stat("Páginas lidas",tot.pages)+
   stat("Tarefas feitas",tot.tasksDone+" / "+tot.tasks)+stat("Dias sem álcool",state.alcoholFree)+
-  '</div>'+weekGoalsCard()+seriesCard()+eisenhowerCard()+upcomingCard();
+  '</div>'+seriesCard()+eisenhowerCard();
 }
 /* Rotinas que repetem: séries ativas, com o próximo dia e como encerrar. */
 function seriesCard(){
@@ -1301,19 +1302,19 @@ function viewHabitos(){
   var last30=0;for(var j=0;j<30;j++){var dd=peek(addDays(end,-j));if(state.habits.length)last30+=dd.habitsDone.length/state.habits.length}
   var consistency=Math.round(last30/30*100);
   return '<div class="page-head"><div><h1>Hábitos</h1><p class="sub">Consistência (30 dias): <b>'+consistency+'%</b></p></div></div>'+
-  '<section class="card"><div class="card-head"><h3>Mapa de consistência · 12 semanas</h3></div>'+
-  '<div class="heat-scroll"><div class="heat">'+cells.join("")+'</div></div>'+
-  '<p class="small muted" style="margin-top:8px">← Role pro lado pra ver as 12 semanas → · toque num quadrado pra abrir aquele dia.</p>'+
-  '<div class="legend">Menos <i style="background:var(--surface2)"></i><i style="background:#bfe3d2"></i><i style="background:#6fc49c"></i><i style="background:#0d6b4c"></i> Dia perfeito</div></section>'+
-  '<section class="card" style="margin-top:16px"><div class="card-head"><h3>Seus hábitos</h3></div>'+
+  '<section class="card"><div class="card-head"><h3>Seus hábitos</h3></div>'+
   '<form class="add-row" id="habit-form"><input id="habit-input" placeholder="Novo hábito… ex.: Meditar 10 min" autocomplete="off" aria-label="Novo hábito">'+
   '<button class="btn primary" type="submit">Adicionar</button></form>'+
   state.habits.map(function(h){var done=peek(todayISO()).habitsDone.indexOf(h.id)>=0;
     return '<div class="habit-admin"><button class="check '+(done?"done":"")+'" data-habit-today="'+h.id+'" aria-label="Marcar hoje">'+(done?"✓":"")+'</button>'+
-    '<span class="t">'+esc(h.name)+'<span class="small muted" style="display:block;font-weight:600">'+habitConsistency(h.id)+'% nos últimos 30 dias</span></span><span class="streak">'+(streak(h.id)>0?"🔥 "+streak(h.id)+" dias seguidos":"sem sequência")+'</span>'+
+    '<span class="t">'+esc(h.name)+'<span class="small muted" style="display:block;font-weight:600">'+habitConsistency(h.id)+'% nos últimos 30 dias</span></span><span class="streak">'+(streak(h.id)>0?"🔥 "+streak(h.id)+" dias seguidos":"")+'</span>'+
     '<button class="icon" data-edit-habit="'+h.id+'" aria-label="Editar hábito" title="Editar">✎</button>'+
     '<button class="icon danger" data-del-habit="'+h.id+'" aria-label="Excluir hábito">×</button></div>'}).join("")+
-  '</section>';
+  '</section>'+
+  '<section class="card" style="margin-top:16px"><div class="card-head"><h3>Mapa de consistência · 12 semanas</h3></div>'+
+  '<div class="heat-scroll"><div class="heat">'+cells.join("")+'</div></div>'+
+  '<p class="small muted" style="margin-top:8px">← Role pro lado pra ver as 12 semanas → · toque num quadrado pra abrir aquele dia.</p>'+
+  '<div class="legend">Menos <i style="background:var(--surface2)"></i><i style="background:#bfe3d2"></i><i style="background:#6fc49c"></i><i style="background:#0d6b4c"></i> Dia perfeito</div></section>';
 }
 
 function habitConsistency(hid){var n=0;for(var i=0;i<30;i++){if(peek(addDays(todayISO(),-i)).habitsDone.indexOf(hid)>=0)n++}return Math.round(n/30*100)}
@@ -1335,11 +1336,38 @@ function goalPace(g){
   return '<p class="small muted">Faltam <b>'+fmt(left)+" "+esc(g.unit)+'</b> · ritmo até dez/2027: <b>'+fmt(perMonth)+" "+esc(g.unit)+'/mês</b> ('+fmt(perWeek)+"/semana)</p>"+
     (g.weekly?'<p class="small" style="margin-top:3px">🪜 Passo semanal: <b>'+esc(g.weekly)+"</b></p>":"");
 }
+
+function dailyTargetsCard(){
+  var tg=state.targets;
+  var f=function(key,label,val,unit){return '<div class="field"><label for="tg-'+key+'">'+label+'</label>'+
+    '<input id="tg-'+key+'" type="number" min="0" step="any" value="'+val+'" data-target="'+key+'" aria-label="'+label+' ('+unit+')"></div>'};
+  return '<section class="card" style="margin-bottom:16px"><div class="card-head"><h3>🎯 Metas do dia e da semana</h3>'+
+  '<span class="small muted">edite e sai do campo pra salvar</span></div>'+
+  '<div class="fields2">'+
+  f("workoutsWeek","Academia / treinos por semana",tg.workoutsWeek,"x por semana")+
+  f("water","Água (ml/dia)",tg.water,"ml")+
+  f("sleep","Sono (h/dia)",tg.sleep,"horas")+
+  f("protein","Proteína (g/dia)",tg.protein,"gramas")+
+  f("focus","Foco (min/dia)",tg.focus,"minutos")+
+  f("pages","Leitura (páginas/dia)",tg.pages,"páginas")+
+  '</div><p class="small muted">Ex.: se sua meta é academia 5x por semana, ponha 5 aqui — a Hoje, a Semana e as sugestões passam a usar 5x.</p></section>';
+}
+function openEditGoal(id){
+  var g=state.goals.find(function(x){return x.id===id});if(!g)return;
+  openEditSheet("Editar meta",
+  '<div class="field"><label for="edit-goal-name">Nome da meta</label><input id="edit-goal-name" value="'+esc(g.name)+'"></div>'+
+  '<div class="fields2">'+
+  '<div class="field"><label for="edit-goal-current">Já feito</label><input id="edit-goal-current" type="number" min="0" step="any" value="'+g.current+'"></div>'+
+  '<div class="field"><label for="edit-goal-target">Alvo</label><input id="edit-goal-target" type="number" min="1" step="any" value="'+g.target+'"></div>'+
+  '<div class="field"><label for="edit-goal-unit">Unidade</label><input id="edit-goal-unit" value="'+esc(g.unit)+'" placeholder="Ex.: treinos, km, R$"></div>'+
+  '<div class="field"><label for="edit-goal-cat">Categoria</label><select id="edit-goal-cat">'+
+  CATS.map(function(c){return '<option'+(c[0]===g.cat?" selected":"")+'>'+c[0]+'</option>'}).join("")+'</select></div></div>'+
+  '<div class="field"><label for="edit-goal-weekly">Passo semanal</label><input id="edit-goal-weekly" value="'+esc(g.weekly||"")+'" placeholder="Ex.: treinar 5x toda semana"></div>',
+  "save-edit-goal",g.id);
+}
 function viewMetas(){
-  return '<div class="page-head"><div><h1>Metas de 2027</h1><p class="sub">Arraste o progresso conforme avança.</p></div></div>'+
-  '<section class="card" style="margin-bottom:16px"><div class="card-head"><h3>💡 Ideias prontas — toque pra criar a meta</h3></div>'+
-  '<div class="suggest">'+GOAL_IDEAS.map(function(g,i){
-    return '<button class="chip" data-goal-idea="'+i+'">+ '+esc(g.name)+'</button>'}).join("")+"</div></section>"+
+  return '<div class="page-head"><div><h1>Metas de 2027</h1><p class="sub">Suas metas primeiro. Toque no lápis pra editar qualquer uma.</p></div></div>'+
+  dailyTargetsCard()+
   '<div class="goal-cats">'+CATS.map(function(c){
     var goals=state.goals.filter(function(g){return g.cat===c[0]});
     return '<section class="card"><div class="card-head"><h3><span class="cat-dot" style="background:'+c[1]+'"></span>'+c[0]+'</h3>'+
@@ -1347,17 +1375,25 @@ function viewMetas(){
     (goals.length?goals.map(function(g){var p=pct(g.current,g.target);
       return '<div class="goal"><div class="goal-top"><span class="t">'+esc(g.name)+'</span>'+
       '<span class="mono small">'+g.current.toLocaleString("pt-BR")+" / "+g.target.toLocaleString("pt-BR")+" "+esc(g.unit)+" · <b>"+p+'%</b></span>'+
+      '<button class="icon" data-edit-goal="'+g.id+'" aria-label="Editar meta" title="Editar">✎</button>'+
       '<button class="icon danger" data-del-goal="'+g.id+'" aria-label="Excluir meta">×</button></div>'+
       '<div class="bar"><i style="width:'+p+'%;background:'+c[1]+'"></i></div>'+
       '<input type="range" min="0" max="'+g.target+'" step="'+(g.target>200?Math.round(g.target/100):1)+'" value="'+g.current+'" data-goal-range="'+g.id+'" aria-label="Progresso de '+esc(g.name)+'">'+
       goalPace(g)+'</div>'}).join("")
       :'<div class="empty"><b>Nenhuma meta aqui ainda</b>Use uma sugestão ou crie a sua abaixo.</div>')+
-    '<div class="suggest">'+SUGGEST[c[0]].map(function(s){return '<button class="chip" data-suggest="'+c[0]+":"+esc(s)+'">+ '+esc(s)+"</button>"}).join("")+"</div>"+
-    '<form class="goal-form" data-goal-form="'+c[0]+'"><input name="name" placeholder="Nova meta…" required aria-label="Nome da meta">'+
-    '<input name="target" type="number" min="1" placeholder="Alvo" required aria-label="Número alvo">'+
-    '<input name="unit" placeholder="Unid." aria-label="Unidade"><button class="btn primary" type="submit">Criar</button>'+
-    '<input name="weekly" placeholder="Passo semanal… ex.: guardar R$ 100 toda sexta" aria-label="Passo semanal" style="grid-column:1/-1"></form></section>'}).join("")+
-  "</div>";
+    '</section>'}).join("")+
+  "</div>"+
+  '<section class="card" style="margin-top:16px"><div class="card-head"><h3>💡 Ideias prontas — toque pra criar a meta</h3></div>'+
+  '<div class="suggest">'+GOAL_IDEAS.map(function(g,i){
+    return '<button class="chip" data-goal-idea="'+i+'">+ '+esc(g.name)+'</button>'}).join("")+"</div>"+
+  '<p class="small muted" style="margin-top:8px">Criou uma ideia e o alvo não é o seu? Toque no lápis dela e ajuste.</p></section>'+
+  '<section class="card" style="margin-top:16px"><div class="card-head"><h3>＋ Nova meta</h3></div>'+
+  '<form class="goal-form" data-goal-form="__cat"><input name="name" placeholder="Nova meta… ex.: Academia 5x por semana" required aria-label="Nome da meta">'+
+  '<input name="target" type="number" min="1" placeholder="Alvo" required aria-label="Número alvo">'+
+  '<input name="unit" placeholder="Unidade" aria-label="Unidade">'+
+  '<select name="cat" aria-label="Categoria">'+CATS.map(function(c){return '<option>'+c[0]+'</option>'}).join("")+'</select>'+
+  '<input name="weekly" placeholder="Passo semanal… ex.: treinar 5x toda semana" aria-label="Passo semanal" style="grid-column:1/-1">'+
+  '<button class="btn primary" type="submit" style="grid-column:1/-1">Criar meta</button></form></section>';
 }
 
 /* ============ FINANÇAS ============ */
@@ -1386,18 +1422,6 @@ function viewFinancas(){
   '<input id="fin-date" type="date" value="'+finDefaultDate()+'" aria-label="Data do lançamento">'+
   '<button class="btn primary" type="submit">Lançar</button></form></section>'+
 
-  fixedBillsCard()+
-
-  budgetCard(inc,exp,entries)+
-  categoryBudgetCard(entries)+
-  '<section class="card" style="margin-top:16px"><div class="card-head"><h3>Reserva / meta de guardar</h3><span class="mono small muted">'+resPct+'%</span></div>'+
-  '<div class="big" style="font-size:1.6rem;font-weight:900">'+money(state.reserve.saved)+' <small class="muted" style="font-size:.95rem">de '+money(state.reserve.goal)+'</small></div>'+
-  '<div class="bar"><i style="width:'+resPct+'%"></i></div>'+
-  '<div class="fields2"><div class="field"><label for="reserve-saved">Já guardado (R$)</label><input id="reserve-saved" type="number" min="0" step="any" value="'+state.reserve.saved+'"></div>'+
-  '<div class="field"><label for="reserve-goal">Meta (R$)</label><input id="reserve-goal" type="number" min="0" step="any" value="'+state.reserve.goal+'"></div></div>'+
-  (state.reserve.goal>state.reserve.saved?'<p class="small muted">Faltam <b>'+money(state.reserve.goal-state.reserve.saved)+'</b> pra fechar a meta.</p>':'<p class="small pos"><b>Meta batida. 🎉</b></p>')+
-  '</section>'+
-
   '<div class="grid two"><section class="card"><div class="card-head"><h3>Lançamentos do mês</h3><span class="mono small muted">'+entries.length+'</span></div>'+
   '<div>'+(entries.length?entries.map(function(e){
     return '<div class="entry"><div class="t"><b>'+esc(e.desc)+'</b><span class="small muted">'+esc(e.cat)+" · "+parseISO(e.date).toLocaleDateString("pt-BR")+
@@ -1410,7 +1434,18 @@ function viewFinancas(){
   '<section class="card"><div class="card-head"><h3>Pra onde foi o dinheiro</h3></div>'+
   (cats.length?cats.map(function(c){return '<div class="catbar"><span>'+esc(c)+'</span><div class="bar grena" style="margin:0"><i style="width:'+pct(byCat[c],exp)+'%"></i></div><span class="amt">'+money(byCat[c])+"</span></div>"}).join("")
     :'<div class="empty"><b>Sem gastos ainda</b>Quando lançar, o gráfico por categoria aparece aqui.</div>')+
-  '</section></div>';
+  '</section></div>'+
+  fixedBillsCard()+
+
+  budgetCard(inc,exp,entries)+
+  categoryBudgetCard(entries)+
+  '<section class="card" style="margin-top:16px"><div class="card-head"><h3>Reserva / meta de guardar</h3><span class="mono small muted">'+resPct+'%</span></div>'+
+  '<div class="big" style="font-size:1.6rem;font-weight:900">'+money(state.reserve.saved)+' <small class="muted" style="font-size:.95rem">de '+money(state.reserve.goal)+'</small></div>'+
+  '<div class="bar"><i style="width:'+resPct+'%"></i></div>'+
+  '<div class="fields2"><div class="field"><label for="reserve-saved">Já guardado (R$)</label><input id="reserve-saved" type="number" min="0" step="any" value="'+state.reserve.saved+'"></div>'+
+  '<div class="field"><label for="reserve-goal">Meta (R$)</label><input id="reserve-goal" type="number" min="0" step="any" value="'+state.reserve.goal+'"></div></div>'+
+  (state.reserve.goal>state.reserve.saved?'<p class="small muted">Faltam <b>'+money(state.reserve.goal-state.reserve.saved)+'</b> pra fechar a meta.</p>':'<p class="small pos"><b>Meta batida. 🎉</b></p>')+
+  '</section>';
 }
 
 /* Contas fixas: assinaturas e contas com vencimento. O lançamento do mês
@@ -1454,6 +1489,7 @@ function budgetCard(inc,exp,entries){
     return '<div class="catbar"><span>'+lab+'</span><div class="bar '+color+'" style="margin:0"><i style="width:'+p+'%"></i></div>'+
     '<span class="amt '+(over?"neg":"")+'">'+money(val)+'</span></div>'+
     '<p class="small muted" style="margin:-2px 0 8px 120px">meta '+money(target)+(over?' · <b class="neg">passou '+money(val-target)+"</b>":"")+"</p>"};
+  var split=state.budgetSplit||{needs:50,wants:30,save:20};
   var now=new Date(),isCurrent=ui.finMonth===todayISO().slice(0,7);
   var p=ui.finMonth.split("-"),daysIn=new Date(+p[0],+p[1],0).getDate();
   var elapsed=isCurrent?now.getDate():daysIn;
@@ -1461,10 +1497,13 @@ function budgetCard(inc,exp,entries){
   var projectedBal=inc-projectedExp;
   return '<section class="card" style="margin-top:16px"><div class="card-head stack"><h3>Orçamento 50/30/20</h3>'+
   '<span class="small muted">sobre o que entrou no mês</span></div>'+
-  (inc>0?row("Necessidades · 50%",needs,inc*0.5,"")+row("Desejos · 30%",wants,inc*0.3,"amber")+row("Guardar · 20%",saved,inc*0.2,"")
+  '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px">'+
+  ["needs|Necessidades","wants|Desejos","save|Guardar"].map(function(x){var q=x.split("|");
+    return '<label class="small muted">'+q[1]+' <input type="number" min="0" max="100" value="'+split[q[0]]+'" data-budget-split="'+q[0]+'" style="width:64px;min-height:32px;padding:4px 8px" aria-label="Percentual de '+q[1]+'">%</label>'}).join("")+'</div>'+
+  (inc>0?row("Necessidades · "+split.needs+"%",needs,inc*split.needs/100,"")+row("Desejos · "+split.wants+"%",wants,inc*split.wants/100,"amber")+row("Guardar · "+split.save+"%",saved,inc*split.save/100,"")
         :'<div class="empty"><b>Lance uma entrada pra ver o 50/30/20</b></div>')+
-  '<p class="small" style="margin-top:8px">🔮 Previsão de saldo no fim do mês, mantendo o ritmo de gastos: <b class="'+(projectedBal>=0?"pos":"neg")+'">'+money(projectedBal)+'</b>'+
-  ' <span class="muted">(gasto projetado de '+money(projectedExp)+")</span></p></section>";
+  (exp>0?'<p class="small" style="margin-top:8px">Previsão de saldo no fim do mês, mantendo o ritmo de gastos: <b class="'+(projectedBal>=0?"pos":"neg")+'">'+money(projectedBal)+'</b>'+
+  ' <span class="muted">(gasto projetado de '+money(projectedExp)+")</span></p>":"")+"</section>";
 }
 /* ============ MÊS ============ */
 function viewMes(){
@@ -1490,11 +1529,11 @@ function viewMes(){
   '<div class="grid totals">'+stat("Placar médio do mês",count?Math.round(sum/count)+"%":"—")+
   stat("Dias registrados",count+" / "+daysIn)+stat("Treinos no mês",workouts)+
   stat("Saldo do mês",money(bal))+"</div>"+
-  '<div class="review">'+
+  '<details class="card" style="margin-top:16px"><summary style="font-weight:800;cursor:pointer">Revisão do mês — toque pra abrir</summary><div class="review" style="margin-top:12px">'+
   reviewCard("good","✅ O que funcionou",rev.good,"Hábitos, rotinas e vitórias do mês…")+
   reviewCard("bad","⚠️ O que não funcionou",rev.bad,"Onde você escorregou, sem culpa — só registro…")+
   reviewCard("next","🎯 Foco do próximo mês",rev.next,"Uma a três prioridades claras…")+
-  "</div>";
+  "</div></details>";
 }
 function reviewCard(key,title,val,ph){
   return '<section class="card"><div class="card-head"><h3>'+title+'</h3></div>'+
@@ -1818,7 +1857,7 @@ function refreshHojeLive(){
 }
 
 document.addEventListener("click",function(ev){
-  var el=ev.target.closest("[data-view],[data-act],[data-step],[data-task],[data-del-task],[data-edit-task],[data-expand-task],[data-sub],[data-del-sub],[data-habit],[data-habit-today],[data-del-habit],[data-edit-habit],[data-del-goal],[data-suggest],[data-goal-idea],[data-del-fin],[data-edit-fin],[data-goto-day],[data-timer-preset],[data-week-goal],[data-week-goal-del],[data-week-goal-suggest],[data-close-mood],[data-close-energy],[data-repeat-day]");
+  var el=ev.target.closest("[data-view],[data-act],[data-step],[data-task],[data-del-task],[data-edit-task],[data-expand-task],[data-sub],[data-del-sub],[data-habit],[data-habit-today],[data-del-habit],[data-edit-habit],[data-del-goal],[data-edit-goal],[data-suggest],[data-goal-idea],[data-del-fin],[data-edit-fin],[data-goto-day],[data-timer-preset],[data-week-goal],[data-week-goal-del],[data-week-goal-suggest],[data-close-mood],[data-close-energy],[data-repeat-day]");
   if(!el)return;
   var d=day(ui.date);
   if(el.dataset.repeatDay!==undefined&&el.dataset.repeatDay!==""){
@@ -1883,6 +1922,7 @@ document.addEventListener("click",function(ev){
   if(el.dataset.habitToday){var hd2=day(todayISO());toggleHabit(hd2,el.dataset.habitToday);var h2done=hd2.habitsDone.indexOf(el.dataset.habitToday)>=0;el.classList.toggle("done",h2done);el.textContent=h2done?"✓":"";save();if(!refreshHojeLive())rerenderKeepScroll();return}
   if(el.dataset.delHabit){state.habits=state.habits.filter(function(h){return h.id!==el.dataset.delHabit});rerenderKeepScroll();return}
   if(el.dataset.delGoal){state.goals=state.goals.filter(function(g){return g.id!==el.dataset.delGoal});rerenderKeepScroll();return}
+  if(el.dataset.editGoal){openEditGoal(el.dataset.editGoal);return}
   if(el.dataset.delFin){state.finance=state.finance.filter(function(e){return e.id!==el.dataset.delFin});rerenderKeepScroll();return}
   if(el.dataset.editTask){
     var et2=d.tasks.find(function(x){return x.id===el.dataset.editTask});
@@ -1941,6 +1981,14 @@ document.addEventListener("click",function(ev){
         }
         ui.editScope="";save()}
       closeSheet();rerenderKeepScroll();toast("Tarefa atualizada ✓");break}
+    case "save-edit-goal":{var eg=state.goals.find(function(x){return x.id===el.dataset.editId});
+      if(eg){var gn=document.getElementById("edit-goal-name").value.trim();if(gn)eg.name=gn;
+        eg.current=Math.max(0,parseFloat(document.getElementById("edit-goal-current").value)||0);
+        eg.target=Math.max(1,parseFloat(document.getElementById("edit-goal-target").value)||eg.target);
+        eg.unit=document.getElementById("edit-goal-unit").value.trim();
+        eg.cat=document.getElementById("edit-goal-cat").value;
+        eg.weekly=document.getElementById("edit-goal-weekly").value.trim();save()}
+      closeSheet();rerenderKeepScroll();toast("Meta atualizada ✓");break}
     case "save-edit-habit":{var eh=state.habits.find(function(x){return x.id===el.dataset.editId});
       if(eh){var nh=document.getElementById("edit-habit-name").value.trim();if(nh)eh.name=nh;save()}
       closeSheet();rerenderKeepScroll();toast("Hábito atualizado ✓");break}
@@ -2150,7 +2198,7 @@ document.addEventListener("submit",function(ev){
     try{ensureFixedBills()}catch(e){}
     rerenderKeepScroll();toast("Conta fixa criada 🔁 O lançamento aparece sozinho todo dia "+bday+".");return}
   if(f.dataset.goalForm){var fd=new FormData(f);
-    state.goals.push({id:uid(),cat:f.dataset.goalForm,name:String(fd.get("name")).trim(),
+    state.goals.push({id:uid(),cat:(fd.get("cat")||f.dataset.goalForm),name:String(fd.get("name")).trim(),
       target:parseFloat(fd.get("target"))||100,current:0,unit:String(fd.get("unit")||"").trim(),
       weekly:String(fd.get("weekly")||"").trim()});
     rerenderKeepScroll();toast("Meta criada 🎯 Bora atrás dela.");return}
@@ -2164,6 +2212,8 @@ document.addEventListener("change",function(ev){
   if(el.id==="file-import"&&el.files[0]){importBackup(el.files[0]);el.value=""}
   if(el.dataset&&el.dataset.goalRange){var g=state.goals.find(function(x){return x.id===el.dataset.goalRange});
     if(g){g.current=parseFloat(el.value);rerenderKeepScroll()}}
+  if(el.dataset&&el.dataset.target){var tk=el.dataset.target,tv=parseFloat(el.value);
+    if(tv>0){state.targets[tk]=tv;save();toast("Meta atualizada ✓");rerenderKeepScroll()}return}
   if(el.id==="book-title"){state.book.title=el.value;save()}
   if(el.id==="book-page"){state.book.page=Math.max(0,parseFloat(el.value)||0);rerenderKeepScroll()}
   if(el.id==="book-total"){state.book.total=Math.max(0,parseFloat(el.value)||0);rerenderKeepScroll()}
@@ -2171,6 +2221,8 @@ document.addEventListener("change",function(ev){
   if(el.id==="reserve-goal"){state.reserve.goal=Math.max(0,parseFloat(el.value)||0);rerenderKeepScroll()}
   if(el.dataset&&el.dataset.review){if(!state.reviews[ui.month])state.reviews[ui.month]={good:"",bad:"",next:""};
     state.reviews[ui.month][el.dataset.review]=el.value;save();toast("Revisão salva ✓")}
+  if(el.dataset&&el.dataset.budgetSplit){if(!state.budgetSplit)state.budgetSplit={needs:50,wants:30,save:20};
+    var bv=parseFloat(el.value);if(bv>=0&&bv<=100){state.budgetSplit[el.dataset.budgetSplit]=bv;save();toast("Percentual atualizado ✓");rerenderKeepScroll()}return}
   if(el.dataset&&el.dataset.budgetCat){if(!state.budgets)state.budgets={};
     state.budgets[el.dataset.budgetCat]=Math.max(0,parseFloat(el.value)||0);save();rerenderKeepScroll()}
   if(el.id==="close-weight"){closeDraftFor(ui.date).weight=el.value}
