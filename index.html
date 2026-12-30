@@ -37,6 +37,22 @@ button:active{transform:translateY(0) scale(.97)}
 .glance b{font-size:1.15rem;display:block}
 .glance span{font-size:.74rem;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em}
 .subs{margin:2px 0 10px 37px;display:grid;gap:6px}
+.proj{font-family:"IBM Plex Mono",monospace;font-size:.72rem;font-weight:700;background:var(--verde-soft);color:var(--verde);padding:3px 8px;border-radius:99px;white-space:nowrap}
+.time-chip{font-family:"IBM Plex Mono",monospace;font-size:.72rem;font-weight:700;background:var(--amber-soft);color:var(--amber);padding:3px 8px;border-radius:99px;white-space:nowrap}
+.eisen{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.quad{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:12px}
+.quad h4{margin:0 0 8px;font-size:.85rem;font-weight:800}
+.quad ul{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.quad li button{width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-weight:600;font-size:.88rem}
+.quad li button:hover{border-color:var(--verde)}
+.quad .qdate{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted);font-weight:700;display:block}
+.wgoal{display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--line)}
+.wgoal:last-child{border-bottom:0}
+.wgoal .t{flex:1;font-weight:600}
+.wgoal.done .t{text-decoration:line-through;color:var(--muted)}
+.close-chips{display:flex;gap:6px;flex-wrap:wrap}
+.close-chips .chip{min-width:40px;text-align:center}
+@media(max-width:640px){.eisen{grid-template-columns:1fr}}
 .sub{display:flex;align-items:center;gap:9px;font-size:.92rem}
 .sub .check{width:22px;height:22px;border-radius:7px;min-height:22px;font-size:.8rem}
 .sub.done .t{text-decoration:line-through;color:var(--muted)}
@@ -294,7 +310,9 @@ function freshState(){return {
     {id:uid(),name:"Acordar cedo"},{id:uid(),name:"Treinar"},{id:uid(),name:"Ler"},
     {id:uid(),name:"Beber a meta de água"},{id:uid(),name:"Sem álcool"},{id:uid(),name:"Planejar amanhã"}
   ],
-  days:{}, goals:[], finance:[], reviews:{}
+  days:{}, goals:[], finance:[], reviews:{},
+  /* novos campos (v1, padrão vazio — backups antigos importam sem quebrar) */
+  weekGoals:{}, budgets:{}, reminders:{enabled:false,minutesBefore:10}
 }}
 var state=freshState();
 var saveFailed=false;
@@ -377,10 +395,30 @@ function undoOverdue(){
   save();render();toast("Decisões sobre atrasadas desfeitas ✓");
 }
 var ui={view:"hoje",date:todayISO(),weekOffset:0,month:todayISO().slice(0,7),finMonth:todayISO().slice(0,7)};
-var timer={preset:25,left:25*60,running:false,int:null};
+/* Pomodoro de verdade: persiste em localStorage, então sobrevive ao recarregar.
+   mode "focus" (15/25/50 min) ou "break" (pausa curta 5 min; longa 15 min a cada 4 ciclos). */
+var LS_TIMER_KEY="planner-2027-timer-v1";
+var timer={preset:25,left:25*60,running:false,int:null,mode:"focus",cycleInSet:0,endsAt:0};
+function saveTimerState(){
+  try{localStorage.setItem(LS_TIMER_KEY,JSON.stringify({preset:timer.preset,left:timer.left,
+    running:timer.running,mode:timer.mode,cycleInSet:timer.cycleInSet,endsAt:timer.endsAt||0}))}catch(e){}
+}
+function restoreTimer(){
+  try{var raw=localStorage.getItem(LS_TIMER_KEY);if(!raw)return;
+    var t=JSON.parse(raw);if(!t||typeof t!=="object")return;
+    timer.preset=t.preset||25;timer.mode=t.mode==="break"?"break":"focus";timer.cycleInSet=t.cycleInSet||0;
+    if(t.running&&t.endsAt){
+      var remain=Math.ceil((t.endsAt-Date.now())/1000);
+      if(remain<=0){timer.left=0;timer.running=false;timer.endsAt=0;finishTimerCycle();return}
+      timer.left=remain;timer.running=true;timer.endsAt=t.endsAt;startTimerInterval();
+    }else{timer.left=typeof t.left==="number"?Math.max(0,t.left):timer.preset*60;timer.running=false;timer.endsAt=0}
+  }catch(e){}
+}
 ui.expanded={};
 ui.overduePage=0;
 ui.overdueUndo=null;
+ui.closeDraft=null;
+ui.closeDraftFor="";
 
 function todayISO(){var d=new Date();return iso(d)}
 function iso(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
@@ -427,10 +465,10 @@ function renderNav(){
 
 /* ============ HOJE ============ */
 function simpleVersionNotice(){
-  return '<div class="notice">📎 <b>Versão simples para compartilhar por link.</b> '+
-  'Seus dados ficam salvos só neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. '+
-  'Esta versão não tem matriz de Eisenhower nem objetivos semanais (essas funções só existem na versão do Muse). '+
-  'Para levar seus dados para outro aparelho, use <b>Exportar backup</b> e <b>Importar backup</b> em Ajustes.'+
+  return '<div class="notice">✅ <b>Versão do link, completa.</b> '+
+  'Ela tem as mesmas funções do Planner do Muse — matriz de Eisenhower, objetivos da semana, captura rápida, aviso de dia cheio, Pomodoro com pausas, fechar o dia e orçamento por categoria — e mais: <b>subtarefas, lembretes na hora da tarefa e login com Google</b>. '+
+  'Quando você está logado, seus dados ficam na sua conta Google e aparecem em todos os seus aparelhos; sem login, ficam só neste navegador, neste aparelho. '+
+  'Para levar seus dados para outro aparelho sem login, use <b>Exportar backup</b> e <b>Importar backup</b> em Ajustes.'+
   (window.PlannerSync?PlannerSync.versionNoticeExtra():"")+'</div>';
 }
 function overduePanel(){
@@ -491,6 +529,7 @@ function viewHoje(){
   (hasImportBackup()?'<div style="margin-bottom:16px"><button class="btn" data-act="undo-import">↩ Desfazer importação</button></div>':"")+
 
   glanceStrip(s,d)+
+  busyDayBanner(d)+
   '<div class="grid metrics">'+
   metricCard({title:"💧 Água",value:(d.water/1000).toLocaleString("pt-BR",{maximumFractionDigits:2}),unit:"/ "+(t.water/1000)+" L",pct:pct(d.water,t.water),color:"blue",
     buttons:stepBtn("water",250,"+ 250 ml")+stepBtn("water",500,"+ 500 ml")+stepBtn("water",-250,"− 250")})+
@@ -508,15 +547,18 @@ function viewHoje(){
 
   '<div class="grid two"><section class="card"><div class="card-head"><h3>Tarefas do dia</h3>'+
   '<span class="mono small muted">'+d.tasks.filter(function(x){return x.done}).length+"/"+d.tasks.length+"</span></div>"+
-  '<form class="add-row" id="task-form" style="flex-wrap:wrap"><input id="task-input" placeholder="Nova tarefa…" autocomplete="off" aria-label="Nova tarefa" style="flex:1 1 180px">'+
+  '<form class="add-row" id="task-form" style="flex-wrap:wrap"><input id="task-input" placeholder="Nova tarefa… ex.: Estudar 45min às 19h #estudos" autocomplete="off" aria-label="Nova tarefa" style="flex:1 1 180px">'+
   '<select id="task-prio" aria-label="Prioridade"><option value="alta">Alta</option><option value="media" selected>Média</option><option value="baixa">Baixa</option></select>'+
   '<input id="task-duration" type="number" min="0" step="5" placeholder="min" aria-label="Duração estimada em minutos" style="width:84px;flex:none">'+
+  '<input id="task-time" type="time" aria-label="Horário da tarefa" style="width:auto;flex:none" title="Horário — pra lembrar na hora">'+
   '<input id="task-date" type="date" value="'+s+'" aria-label="Data da tarefa" style="width:auto;flex:none">'+
   '<button class="btn primary" type="submit">Adicionar</button></form>'+
-  '<p class="small muted" style="margin:-4px 0 10px">Timeboxing: estime os minutos e, se quiser, agende pra outro dia. O que não for feito aparece no painel de tarefas atrasadas no topo — nada vai pra hoje sozinho.</p>'+
+  '<p class="small muted" style="margin:-4px 0 10px">Captura rápida: digite “Estudar 45min às 19h #estudos” — o planner extrai duração, horário e projeto. Timeboxing: estime os minutos e, se quiser, agende pra outro dia. O que não for feito aparece no painel de tarefas atrasadas no topo — nada vai pra hoje sozinho.</p>'+
   (tasks.length?tasks.map(function(x){var subs=x.subs||[];var open=ui.expanded[x.id];
     var html='<div class="task '+(x.done?"done":"")+'"><button class="check '+(x.done?"done":"")+'" data-task="'+x.id+'" aria-label="Concluir tarefa">'+(x.done?"✓":"")+'</button>'+
     '<span class="t">'+esc(x.text)+(x.rolledFrom?' <span class="small muted">(rolou de '+parseISO(x.rolledFrom).toLocaleDateString("pt-BR",{day:"numeric",month:"short"})+')</span>':"")+'</span>'+
+    (x.time?'<span class="time-chip">⏰ '+esc(x.time)+'</span>':"")+
+    (x.project?'<span class="proj">#'+esc(x.project)+'</span>':"")+
     (x.duration?'<span class="dur">⏱ '+x.duration+' min</span>':"")+
     '<span class="prio '+x.prio+'">'+x.prio+'</span>'+
     '<button class="icon" data-expand-task="'+x.id+'" aria-label="Subtarefas" title="Subtarefas">'+(open?"▾":"▸")+'</button>'+
@@ -537,12 +579,19 @@ function viewHoje(){
     '<span class="t">'+esc(h.name)+'</span><span class="streak">'+(streak(h.id)>0?"🔥 "+streak(h.id)+"d":"")+"</span></div>"}).join("")+
   '</section>'+
 
-  '<section class="card"><div class="card-head"><h3>⏱ Timer de foco</h3><span class="small muted">terminou, soma no foco</span></div>'+
-  '<div class="timer-num" id="timer-num">'+fmtTimer()+'</div>'+'<p class="small muted" style="text-align:center;margin:-6px 0 10px">Ciclos de foco concluídos: <b>'+(state.focusCycles||0)+'</b></p>'+
-  '<div class="timer-btns"><button class="chip '+(timer.preset===25?"on":"")+'" data-timer-preset="25">25 min</button>'+
-  '<button class="chip '+(timer.preset===50?"on":"")+'" data-timer-preset="50">50 min</button>'+
+  '<section class="card"><div class="card-head"><h3>⏱ Timer de foco</h3><span class="small muted">'+(timer.mode==="break"?(timer.preset>=15?"pausa longa":"pausa curta"):"foco")+'</span></div>'+
+  '<div class="timer-num" id="timer-num">'+fmtTimer()+'</div>'+'<p class="small muted" style="text-align:center;margin:-6px 0 10px">Ciclos de foco concluídos: <b>'+(state.focusCycles||0)+'</b>'+(timer.mode==="break"?' · pausa de '+timer.preset+' min — a cada 4 focos, a pausa é longa (15 min)':"")+'</p>'+
+  '<div class="timer-btns"><button class="chip '+(timer.mode==="focus"&&timer.preset===15?"on":"")+'" data-timer-preset="15">15 min</button>'+
+  '<button class="chip '+(timer.mode==="focus"&&timer.preset===25?"on":"")+'" data-timer-preset="25">25 min</button>'+
+  '<button class="chip '+(timer.mode==="focus"&&timer.preset===50?"on":"")+'" data-timer-preset="50">50 min</button>'+
   '<button class="btn primary sm" data-act="timer-toggle">'+(timer.running?"Pausar":"Começar")+'</button>'+
-  '<button class="btn sm" data-act="timer-reset">Zerar</button></div></section>'+
+  (timer.mode==="break"?'<button class="btn sm" data-act="timer-skip-break">Pular pausa</button>':"")+
+  '<button class="btn sm" data-act="timer-reset">Zerar</button></div>'+
+  '<p class="small muted" style="text-align:center;margin:10px 0 0">Ao concluir, os minutos somam no foco do dia. O timer continua de onde parou se você recarregar a página.</p></section>'+
+
+  remindersCard()+
+
+  closeDayCard(s)+
 
   '<section class="card"><div class="card-head"><h3>📚 Leitura atual</h3><span class="mono small muted">'+bookPct+'%</span></div>'+
   '<div class="field"><label for="book-title">Livro</label><input id="book-title" value="'+esc(state.book.title)+'" placeholder="Nome do livro"></div>'+
@@ -566,6 +615,218 @@ function glanceStrip(s,d){
 function plannedMinutes(d){return d.tasks.filter(function(t){return !t.done}).reduce(function(a,t){return a+(t.duration||0)},0)}
 function fmtTimer(){return String(Math.floor(timer.left/60)).padStart(2,"0")+":"+String(timer.left%60).padStart(2,"0")}
 
+/* ============ captura rápida em linguagem natural ============
+   "Estudar 45min às 19h #estudos" → {text:"Estudar", duration:45, time:"19:00", project:"estudos"}
+   Duração: "45min", "45 min", "1h", "1h30", "1h30min", "2 horas".
+   Horário: "às 19h", "as 19h", "19:00", "@19h", "às 19:30". Projeto: "#nome". */
+function parseTaskText(raw){
+  var text=String(raw||"").trim(),duration=0,time="",project="";
+  var pm=text.match(/#([\wÀ-ÿ-]+)/);
+  if(pm){project=pm[1];text=text.replace(pm[0],"")}
+  var tm=text.match(/(?:^|[\s(])às?\s*(\d{1,2})(?::(\d{2}))?\s*h\b/i)||text.match(/@\s*(\d{1,2})(?::(\d{2}))?\s*h\b/i)||text.match(/\b(\d{1,2}):(\d{2})\b/);
+  if(tm){var hh=+tm[1],mm=tm[2]?+tm[2]:0;
+    if(hh>=0&&hh<24&&mm>=0&&mm<60){time=String(hh).padStart(2,"0")+":"+String(mm).padStart(2,"0");text=text.replace(tm[0],"")}}
+  var dm=text.match(/(\d+)\s*h\s*(\d+)\s*min/i)||text.match(/(\d+)\s*h\s*(\d+)\b/i);
+  if(dm){duration=(+dm[1])*60+(+dm[2]);text=text.replace(dm[0],"")}
+  else{var dm2=text.match(/(\d+)\s*min\b/i);
+    if(dm2){duration=+dm2[1];text=text.replace(dm2[0],"")}
+    else{var dm3=text.match(/(\d+)\s*h(?:oras?)?\b/i);
+      if(dm3){duration=(+dm3[1])*60;text=text.replace(dm3[0],"")}} }
+  text=text.replace(/\s{2,}/g," ").replace(/\s+([,.])$/,"$1").trim();
+  return {text:text,duration:duration,time:time,project:project};
+}
+
+/* ============ aviso de dia cheio (acima de 8h planejadas) ============ */
+function busyDayBanner(d){
+  var mins=plannedMinutes(d);
+  if(mins<=480)return "";
+  var h=Math.floor(mins/60),m=mins%60;
+  return '<div class="notice" style="background:var(--amber-soft);border-color:var(--amber)">⚠️ <b>Dia cheio demais:</b> você planejou '+
+  h+'h'+(m?String(m).padStart(2,"0"):"")+' ('+mins+' min) de tarefas — acima de 8h. Vale mover algo pra amanhã. '+
+  '<button class="btn sm" data-act="move-longest-tomorrow" style="margin-left:8px">Mover a tarefa mais longa pra amanhã</button></div>';
+}
+function moveLongestTaskTomorrow(){
+  var d=day(ui.date),pending=d.tasks.filter(function(t){return !t.done});
+  if(!pending.length){toast("Nada pendente pra mover.");return}
+  var longest=pending.reduce(function(a,b){return (b.duration||0)>(a.duration||0)?b:a});
+  d.tasks=d.tasks.filter(function(t){return t.id!==longest.id});
+  longest.rolledFrom=ui.date;day(addDays(ui.date,1)).tasks.push(longest);
+  save();rerenderKeepScroll();
+  toast("“"+longest.text+"” foi pra amanhã 📅");
+}
+
+/* ============ matriz de Eisenhower (tarefas da semana) ============
+   Urgente = data até amanhã. Importante = prioridade Alta. Até 5 por quadrante. */
+function eisenhowerQuadrants(){
+  var tomorrow=addDays(todayISO(),1),qs={q1:[],q2:[],q3:[],q4:[]},start=weekStart();
+  for(var i=0;i<7;i++){var s=addDays(start,i);
+    peek(s).tasks.forEach(function(t){if(t.done)return;
+      var urgent=s<=tomorrow,imp=t.prio==="alta";
+      qs[urgent?(imp?"q1":"q3"):(imp?"q2":"q4")].push({date:s,task:t});
+    })}
+  Object.keys(qs).forEach(function(k){
+    qs[k].sort(function(a,b){return a.date.localeCompare(b.date)||
+      ({alta:0,media:1,baixa:2}[a.task.prio]-{alta:0,media:1,baixa:2}[b.task.prio])});
+    qs[k]=qs[k].slice(0,5);
+  });
+  return qs;
+}
+function eisenhowerCard(){
+  var qs=eisenhowerQuadrants();
+  var quad=function(key,title,sub){
+    var items=qs[key];
+    return '<div class="quad"><h4>'+title+' <span class="muted" style="font-weight:600">'+sub+'</span></h4>'+
+    (items.length?'<ul>'+items.map(function(it){
+      return '<li><button data-goto-day="'+it.date+'">'+esc(it.task.text)+
+      '<span class="qdate">'+(it.date===todayISO()?"Hoje":parseISO(it.date).toLocaleDateString("pt-BR",{weekday:"short",day:"numeric",month:"short"}))+
+      (it.task.duration?" · "+it.task.duration+" min":"")+'</span></button></li>'}).join("")+"</ul>"
+      :'<p class="small muted">Nada aqui — bom sinal.</p>')+"</div>";
+  };
+  return '<section class="card" style="margin-top:16px"><div class="card-head"><h3>🧭 Matriz de Eisenhower · tarefas da semana</h3>'+
+  '<span class="small muted">urgente = até amanhã · importante = prioridade Alta · toque pra abrir o dia</span></div>'+
+  '<div class="eisen">'+quad("q1","🔴 Fazer agora","urgente e importante")+quad("q2","🟢 Agendar","importante, não urgente")+
+  quad("q3","🟡 Delegar / resolver rápido","urgente, não importante")+quad("q4","⚪ Eliminar / deixar","nem urgente nem importante")+
+  "</div></section>";
+}
+
+/* ============ objetivos da semana (chave = segunda-feira) ============ */
+function weekGoalsKey(){return weekStart()}
+function weekGoals(){
+  if(!state.weekGoals)state.weekGoals={};
+  var k=weekGoalsKey();
+  if(!state.weekGoals[k])state.weekGoals[k]=[];
+  return state.weekGoals[k];
+}
+var WEEK_GOAL_SUGGESTIONS=["Treinar 4x essa semana","Ler 50 páginas","Guardar R$ 200"];
+function weekGoalsCard(){
+  var list=weekGoals(),done=list.filter(function(g){return g.done}).length;
+  return '<section class="card" style="margin-top:16px"><div class="card-head"><h3>🎯 Objetivos da semana</h3>'+
+  '<span class="mono small muted">'+done+" de "+list.length+'</span></div>'+
+  '<p class="small muted" style="margin-bottom:10px">Semana de '+parseISO(weekGoalsKey()).toLocaleDateString("pt-BR",{day:"numeric",month:"short"})+' — 1 a 3 objetivos é o ideal.</p>'+
+  (list.length?list.map(function(g){
+    return '<div class="wgoal '+(g.done?"done":"")+'"><button class="check '+(g.done?"done":"")+'" data-week-goal="'+g.id+'" aria-label="Marcar objetivo">'+(g.done?"✓":"")+'</button>'+
+    '<span class="t">'+esc(g.text)+'</span><button class="icon danger" data-week-goal-del="'+g.id+'" aria-label="Excluir objetivo">×</button></div>'}).join("")
+    :'<div class="empty"><b>Nenhum objetivo nesta semana</b>Escolha uma sugestão ou escreva o seu.</div>')+
+  '<form class="add-row" id="week-goal-form" style="margin-top:12px"><input id="week-goal-input" placeholder="Novo objetivo da semana…" autocomplete="off" aria-label="Novo objetivo da semana">'+
+  '<button class="btn primary" type="submit">Adicionar</button></form>'+
+  '<div class="suggest">'+WEEK_GOAL_SUGGESTIONS.map(function(s){
+    return '<button class="chip" data-week-goal-suggest="'+esc(s)+'">+ '+esc(s)+"</button>"}).join("")+"</div></section>";
+}
+
+/* ============ fechar o dia (humor, energia, peso, nota) ============ */
+function closeDraftFor(s){
+  if(ui.closeDraftFor!==s){
+    var c=(state.days[s]&&state.days[s].close)||{};
+    ui.closeDraft={mood:c.mood||0,energy:c.energy||0,weight:(c.weight==null?"":c.weight),note:c.note||""};
+    ui.closeDraftFor=s;
+  }
+  return ui.closeDraft;
+}
+function closeDayCard(s){
+  var dr=closeDraftFor(s);
+  var saved=day(s).close||{};
+  var dirty=dr.mood!==(saved.mood||0)||dr.energy!==(saved.energy||0)||
+    String(dr.weight)!==String(saved.weight==null?"":saved.weight)||dr.note!==(saved.note||"");
+  var chips=function(kind,val){var out="";
+    for(var i=1;i<=5;i++)out+='<button class="chip '+(dr[kind]===i?"on":"")+'" data-close-'+kind+'="'+i+'">'+i+"</button>";
+    return out};
+  return '<section class="card"><div class="card-head"><h3>🌙 Fechar o dia</h3>'+
+  (dirty?'<span class="small muted">rascunho não salvo</span>':"")+'</div>'+
+  '<div class="field"><label>Humor (1–5)</label><div class="close-chips">'+chips("mood",dr.mood)+'</div></div>'+
+  '<div class="field"><label>Energia (1–5)</label><div class="close-chips">'+chips("energy",dr.energy)+'</div></div>'+
+  '<div class="field"><label for="close-weight">Peso (kg)</label><input id="close-weight" type="number" min="0" step="0.1" placeholder="Ex.: 82,5" value="'+(dr.weight===""?"":dr.weight)+'"></div>'+
+  '<div class="field"><label for="close-note">Nota do dia</label><textarea id="close-note" rows="3" placeholder="Como foi o dia? O que vale lembrar?">'+esc(dr.note)+'</textarea></div>'+
+  '<button class="btn primary" data-act="save-close" style="width:100%">Salvar fechamento do dia</button>'+
+  (day(s).close&&day(s).close.savedAt?'<p class="small muted" style="margin-top:8px">Fechado em '+new Date(day(s).close.savedAt).toLocaleDateString("pt-BR")+'.</p>':"")+
+  "</section>";
+}
+function saveCloseDay(){
+  var dr=closeDraftFor(ui.date);
+  day(ui.date).close={mood:dr.mood||0,energy:dr.energy||0,
+    weight:dr.weight===""?null:parseFloat(String(dr.weight).replace(",",".")),
+    note:String(dr.note||"").trim(),savedAt:new Date().toISOString()};
+  ui.closeDraft=null;ui.closeDraftFor="";
+  save();rerenderKeepScroll();toast("Dia fechado ✓ Boa noite!");
+}
+
+/* ============ lembretes na hora da tarefa (notificação do navegador) ============ */
+function remindersSupported(){return typeof Notification!=="undefined"}
+function checkReminders(){
+  try{
+    if(!state.reminders||!state.reminders.enabled)return;
+    if(!remindersSupported()||Notification.permission!=="granted")return;
+    var now=new Date(),minsBefore=state.reminders.minutesBefore||10;
+    var d=day(todayISO()),changed=false;
+    d.tasks.forEach(function(t){
+      if(t.done||t.reminded||!t.time)return;
+      var p=t.time.split(":"),when=new Date();
+      when.setHours(+p[0],+p[1]||0,0,0);
+      var diffMin=(when-now)/60000;
+      if(diffMin<=minsBefore&&diffMin>=-30){
+        try{new Notification("Planner 2027 — daqui a pouco: "+t.text,{body:"Às "+t.time+(t.duration?" · "+t.duration+" min":"")})}catch(e){}
+        t.reminded=true;changed=true;
+      }
+    });
+    if(changed)save();
+  }catch(e){}
+}
+
+function remindersCard(){
+  var r=state.reminders||{enabled:false,minutesBefore:10};
+  var perm=remindersSupported()?Notification.permission:"unsupported";
+  var status=r.enabled
+    ?(perm==="granted"?"🔔 Lembretes ligados — aviso "+(r.minutesBefore||10)+" min antes de cada tarefa com horário."
+      :perm==="denied"?"⚠️ Você bloqueou as notificações neste navegador — libere nas configurações do site pra voltar a receber."
+      :"⏳ Lembretes ligados, mas a permissão ainda não foi concedida.")
+    :"Lembretes desligados. Ative pra ser avisado antes de cada tarefa com horário.";
+  return '<section class="card"><div class="card-head"><h3>🔔 Lembretes</h3>'+
+  '<span class="small muted">'+(r.enabled?"ligado":"desligado")+'</span></div>'+
+  '<p class="small muted" style="margin-bottom:10px">'+status+'</p>'+
+  '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
+  (r.enabled
+    ?'<button class="btn sm" data-act="reminders-disable">Desligar lembretes</button>'
+    :'<button class="btn sm primary" data-act="reminders-enable">Ativar lembretes</button>')+
+  '<label class="small muted" for="reminder-minutes">Avisar</label>'+
+  '<select id="reminder-minutes" style="width:auto;flex:none" aria-label="Minutos antes da tarefa">'+
+  [5,10,15,30].map(function(m){return '<option value="'+m+'"'+((r.minutesBefore||10)===m?" selected":"")+'>'+m+" min antes</option>"}).join("")+
+  "</select></div>"+
+  '<p class="small muted" style="margin-top:8px">Só funciona com o planner aberto neste navegador — sem nenhum serviço externo.</p></section>';
+}
+
+function enableReminders(){
+  if(!remindersSupported()){toast("Este navegador não suporta notificações.");return}
+  if(!state.reminders)state.reminders={enabled:false,minutesBefore:10};
+  if(Notification.permission==="granted"){state.reminders.enabled=true;save();rerenderKeepScroll();toast("Lembretes ativados 🔔");return}
+  if(Notification.permission==="denied"){state.reminders.enabled=true;save();rerenderKeepScroll();
+    toast("As notificações estão bloqueadas neste navegador — libere nas configurações do site.");return}
+  try{
+    var p=Notification.requestPermission();
+    if(p&&p.then){p.then(function(res){state.reminders.enabled=true;save();rerenderKeepScroll();
+      toast(res==="granted"?"Lembretes ativados 🔔":"Permissão negada — os lembretes ficam desligados, nada quebra.")})}
+    else{state.reminders.enabled=true;save();rerenderKeepScroll()}
+  }catch(e){toast("Não consegui pedir a permissão de notificação.")}
+}
+
+/* ============ orçamento por categoria ============ */
+function budgetStatus(spent,limit){
+  if(!(limit>0))return {label:"sem limite definido",over:false};
+  if(spent>limit)return {label:"estourou "+money(spent-limit),over:true};
+  return {label:"restam "+money(limit-spent),over:false};
+}
+function categoryBudgetCard(entries){
+  var cats=["Moradia","Comida","Transporte","Lazer","Saúde","Assinaturas","Trabalho","Outros"];
+  var spent={};
+  entries.forEach(function(e){if(e.type==="out")spent[e.cat]=(spent[e.cat]||0)+e.amount});
+  var rows=cats.filter(function(c){return spent[c]||(state.budgets&&state.budgets[c])}).map(function(c){
+    var lim=(state.budgets&&state.budgets[c])||0,sp=spent[c]||0,st=budgetStatus(sp,lim);
+    return '<div class="catbar"><span>'+esc(c)+'</span><div class="bar '+(st.over?"grena":"")+'" style="margin:0"><i style="width:'+(lim>0?Math.min(100,Math.round(sp/lim*100)):0)+'%"></i></div><span class="amt">'+money(sp)+'</span></div>'+
+    '<p class="small" style="margin:-2px 0 8px 120px">limite: <input type="number" min="0" step="any" value="'+(lim||"")+'" placeholder="R$" data-budget-cat="'+esc(c)+'" style="width:110px;min-height:32px;padding:4px 8px" aria-label="Limite mensal de '+esc(c)+'"> · '+
+    (st.over?'<b class="neg">'+st.label+'</b>':'<span class="'+(lim>0?"pos":"muted")+'">'+st.label+'</span>')+"</p>";
+  }).join("");
+  return '<section class="card" style="margin-top:16px"><div class="card-head"><h3>Limites por categoria</h3><span class="small muted">alerta de estouro</span></div>'+
+  (rows||'<div class="empty"><b>Nenhum gasto por categoria ainda</b>Lance um gasto pra definir um limite aqui.</div>')+"</section>";
+}
+
 /* ============ SEMANA ============ */
 function weekStart(){var d=parseISO(todayISO());var dow=(d.getDay()+6)%7;d.setDate(d.getDate()-dow+ui.weekOffset*7);return iso(d)}
 function viewSemana(){
@@ -587,7 +848,7 @@ function viewSemana(){
   stat("Sono médio",(tot.sleep/7).toLocaleString("pt-BR",{maximumFractionDigits:1})+" h")+stat("Água na semana",(tot.water/1000).toLocaleString("pt-BR",{maximumFractionDigits:1})+" L")+
   stat("Foco total",Math.floor(tot.focus/60)+"h"+String(tot.focus%60).padStart(2,"0"))+stat("Páginas lidas",tot.pages)+
   stat("Tarefas feitas",tot.tasksDone+" / "+tot.tasks)+stat("Dias sem álcool",state.alcoholFree)+
-  '</div>'+upcomingCard();
+  '</div>'+weekGoalsCard()+eisenhowerCard()+upcomingCard();
 }
 function upcomingCard(){
   var items=[];
@@ -630,6 +891,13 @@ function habitConsistency(hid){var n=0;for(var i=0;i<30;i++){if(peek(addDays(tod
 /* ============ METAS ============ */
 var CATS=[["Corpo","#0d6b4c"],["Dinheiro","#b97a12"],["Disciplina","#7d1f31"],["Aprender","#2563eb"]];
 var SUGGEST={Corpo:["Correr 10 km","Treinar 200x no ano"],Dinheiro:["Juntar reserva de emergência","Guardar todo mês"],Disciplina:["Acordar às 6h por 100 dias","365 dias sem álcool"],Aprender:["Ler 24 livros","Terminar um curso"]};
+var GOAL_IDEAS=[
+  {cat:"Corpo",name:"Treinar 200x no ano",target:200,unit:"treinos"},
+  {cat:"Corpo",name:"Correr 10 km",target:10,unit:"km"},
+  {cat:"Dinheiro",name:"Juntar R$ 10.000 de reserva",target:10000,unit:"R$"},
+  {cat:"Disciplina",name:"100 dias sem álcool",target:100,unit:"dias"},
+  {cat:"Aprender",name:"Ler 12 livros",target:12,unit:"livros"}
+];
 function goalPace(g){
   var left=Math.max(0,g.target-g.current);if(!left)return '<p class="small pos"><b>Meta batida 🎉</b></p>';
   var now=new Date(),months=Math.max(1,(2027-now.getFullYear())*12+(11-now.getMonth())+1);
@@ -640,6 +908,9 @@ function goalPace(g){
 }
 function viewMetas(){
   return '<div class="page-head"><div><h1>Metas de 2027</h1><p class="sub">Defina a meta, o número alvo e vá arrastando o progresso conforme avança.</p></div></div>'+
+  '<section class="card" style="margin-bottom:16px"><div class="card-head"><h3>💡 Ideias prontas — toque pra criar a meta</h3></div>'+
+  '<div class="suggest">'+GOAL_IDEAS.map(function(g,i){
+    return '<button class="chip" data-goal-idea="'+i+'">+ '+esc(g.name)+'</button>'}).join("")+"</div></section>"+
   '<div class="goal-cats">'+CATS.map(function(c){
     var goals=state.goals.filter(function(g){return g.cat===c[0]});
     return '<section class="card"><div class="card-head"><h3><span class="cat-dot" style="background:'+c[1]+'"></span>'+c[0]+'</h3>'+
@@ -676,6 +947,7 @@ function viewFinancas(){
   '<section class="card stat"><div class="big '+(bal>=0?"pos":"neg")+'">'+money(bal)+'</div><div class="lab">Sobrou</div></section></div>'+
 
   budgetCard(inc,exp,entries)+
+  categoryBudgetCard(entries)+
   '<section class="card" style="margin-top:16px"><div class="card-head"><h3>Reserva / meta de guardar</h3><span class="mono small muted">'+resPct+'%</span></div>'+
   '<div class="big" style="font-size:1.6rem;font-weight:900">'+money(state.reserve.saved)+' <small class="muted" style="font-size:.95rem">de '+money(state.reserve.goal)+'</small></div>'+
   '<div class="bar"><i style="width:'+resPct+'%"></i></div>'+
@@ -777,7 +1049,7 @@ function openSettings(){
   '<hr style="border:0;border-top:1px solid var(--line);margin:20px 0">'+
   '<h3 style="margin-bottom:8px">Backup dos seus dados</h3>'+
   simpleVersionNotice()+
-  '<p class="small muted" style="margin-bottom:12px">Seus dados ficam salvos automaticamente neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. Exporte um arquivo pra levar tudo pra outro aparelho ou guardar uma cópia. Antes de importar, seus dados atuais são guardados numa cópia de segurança e dá pra desfazer a importação depois.</p>'+
+  '<p class="small muted" style="margin-bottom:12px">Quando você está logado com Google, seus dados ficam na sua conta e sincronizam entre aparelhos. Sem login, ficam salvos automaticamente neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. Exporte um arquivo pra levar tudo pra outro aparelho ou guardar uma cópia. Antes de importar, seus dados atuais são guardados numa cópia de segurança e dá pra desfazer a importação depois.</p>'+
   '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="export">Exportar backup</button>'+
   '<button class="btn" data-act="import">Importar backup</button>'+undoBtn+
   '<button class="btn" data-act="reset" style="color:var(--grena)">Apagar tudo</button></div>';
@@ -856,6 +1128,7 @@ function mergeState(incoming){
       if(!dup)dst.tasks.push(t);
     });
     (src.habitsDone||[]).forEach(function(h){if(dst.habitsDone.indexOf(h)<0)dst.habitsDone.push(h)});
+    if(src.close&&!dst.close)dst.close=src.close;
   });
   (incoming.habits||[]).forEach(function(h){
     if(!state.habits.some(function(x){return x.id===h.id||x.name===h.name}))state.habits.push(h)});
@@ -865,6 +1138,22 @@ function mergeState(incoming){
   (incoming.goals||[]).forEach(function(g){
     if(!state.goals.some(function(x){return x.id===g.id||(x.name===g.name&&x.cat===g.cat)}))state.goals.push(g)});
   Object.keys(incoming.reviews||{}).forEach(function(k){if(!state.reviews[k])state.reviews[k]=incoming.reviews[k]});
+  /* novos campos (v1): entram com padrão vazio e não quebram o merge */
+  Object.keys(incoming.weekGoals||{}).forEach(function(k){
+    if(!state.weekGoals)state.weekGoals={};
+    if(!state.weekGoals[k])state.weekGoals[k]=[];
+    (incoming.weekGoals[k]||[]).forEach(function(g){
+      if(!state.weekGoals[k].some(function(x){return x.id===g.id||x.text===g.text}))state.weekGoals[k].push(g)});
+  });
+  Object.keys(incoming.budgets||{}).forEach(function(c){
+    if(!state.budgets)state.budgets={};
+    if(!(c in state.budgets))state.budgets[c]=incoming.budgets[c];
+  });
+  if(incoming.reminders&&typeof incoming.reminders==="object"){
+    if(!state.reminders)state.reminders={enabled:false,minutesBefore:10};
+    Object.keys(incoming.reminders).forEach(function(k){
+      if(!(k in state.reminders))state.reminders[k]=incoming.reminders[k]});
+  }
   /* mesclar não mexe em nome, metas diárias, reserva, livro nem dias sem álcool: o que já existe fica */
 }
 function doImport(mode){
@@ -903,7 +1192,7 @@ function render(){
 function rerenderKeepScroll(){var y=window.scrollY;render();window.scrollTo(0,y)}
 
 document.addEventListener("click",function(ev){
-  var el=ev.target.closest("[data-view],[data-act],[data-step],[data-task],[data-del-task],[data-expand-task],[data-sub],[data-del-sub],[data-habit],[data-habit-today],[data-del-habit],[data-del-goal],[data-suggest],[data-del-fin],[data-goto-day],[data-timer-preset]");
+  var el=ev.target.closest("[data-view],[data-act],[data-step],[data-task],[data-del-task],[data-expand-task],[data-sub],[data-del-sub],[data-habit],[data-habit-today],[data-del-habit],[data-del-goal],[data-suggest],[data-goal-idea],[data-del-fin],[data-goto-day],[data-timer-preset],[data-week-goal],[data-week-goal-del],[data-week-goal-suggest],[data-close-mood],[data-close-energy]");
   if(!el)return;
   var d=day(ui.date);
   if(el.dataset.view){ui.view=el.dataset.view;render();return}
@@ -922,7 +1211,15 @@ document.addEventListener("click",function(ev){
   if(el.dataset.delGoal){state.goals=state.goals.filter(function(g){return g.id!==el.dataset.delGoal});rerenderKeepScroll();return}
   if(el.dataset.delFin){state.finance=state.finance.filter(function(e){return e.id!==el.dataset.delFin});rerenderKeepScroll();return}
   if(el.dataset.suggest){var sp=el.dataset.suggest.split(":");state.goals.push({id:uid(),cat:sp[0],name:sp.slice(1).join(":"),target:100,current:0,unit:"%"});rerenderKeepScroll();toast("Meta criada — ajuste o alvo arrastando o progresso.");return}
-  if(el.dataset.timerPreset){timer.preset=+el.dataset.timerPreset;stopTimer();timer.left=timer.preset*60;rerenderKeepScroll();return}
+  if(el.dataset.goalIdea){var gi=GOAL_IDEAS[+el.dataset.goalIdea];
+    if(gi){state.goals.push({id:uid(),cat:gi.cat,name:gi.name,target:gi.target,current:0,unit:gi.unit});
+      rerenderKeepScroll();toast("Meta criada 🎯 Bora atrás dela.")}return}
+  if(el.dataset.weekGoal){var wg=weekGoals().find(function(x){return x.id===el.dataset.weekGoal});if(wg)wg.done=!wg.done;rerenderKeepScroll();return}
+  if(el.dataset.weekGoalDel){var k=weekGoalsKey();state.weekGoals[k]=weekGoals().filter(function(x){return x.id!==el.dataset.weekGoalDel});rerenderKeepScroll();return}
+  if(el.dataset.weekGoalSuggest){weekGoals().push({id:uid(),text:el.dataset.weekGoalSuggest,done:false});rerenderKeepScroll();toast("Objetivo da semana adicionado 🎯");return}
+  if(el.dataset.closeMood){closeDraftFor(ui.date).mood=+el.dataset.closeMood;rerenderKeepScroll();return}
+  if(el.dataset.closeEnergy){closeDraftFor(ui.date).energy=+el.dataset.closeEnergy;rerenderKeepScroll();return}
+  if(el.dataset.timerPreset){timer.mode="focus";timer.preset=+el.dataset.timerPreset;stopTimer();timer.left=timer.preset*60;rerenderKeepScroll();return}
   switch(el.dataset.act){
     case "prev-day":ui.date=addDays(ui.date,-1);render();break;
     case "next-day":ui.date=addDays(ui.date,1);render();break;
@@ -944,7 +1241,12 @@ document.addEventListener("click",function(ev){
     case "save-settings":saveSettings();break;
     case "copy-summary":copySummary();break;
     case "timer-toggle":toggleTimer();break;
-    case "timer-reset":stopTimer();timer.left=timer.preset*60;rerenderKeepScroll();break;
+    case "timer-reset":stopTimer();if(timer.mode==="break"){timer.mode="focus";timer.preset=25}timer.left=timer.preset*60;rerenderKeepScroll();break;
+    case "timer-skip-break":stopTimer();timer.mode="focus";timer.preset=25;timer.left=25*60;rerenderKeepScroll();toast("Pausa pulada — bora pro foco.");break;
+    case "move-longest-tomorrow":moveLongestTaskTomorrow();break;
+    case "save-close":saveCloseDay();break;
+    case "reminders-enable":enableReminders();break;
+    case "reminders-disable":if(!state.reminders)state.reminders={enabled:false,minutesBefore:10};state.reminders.enabled=false;save();rerenderKeepScroll();toast("Lembretes desligados.");break;
     case "overdue-today":overdueApplyOne(el.dataset.taskId,el.dataset.taskDate,"today");break;
     case "overdue-schedule":{var inp=document.querySelector('input[data-sched-date="'+el.dataset.taskId+'"]');
       overdueApplyOne(el.dataset.taskId,el.dataset.taskDate,"schedule",inp&&inp.value?inp.value:addDays(todayISO(),1));break}
@@ -981,28 +1283,56 @@ function copySummary(){
   if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(function(){toast("Resumo copiado ✓")},function(){toast(txt)})}
   else toast(txt);
 }
-function stopTimer(){timer.running=false;if(timer.int)clearInterval(timer.int);timer.int=null}
+function stopTimer(){timer.running=false;timer.endsAt=0;if(timer.int)clearInterval(timer.int);timer.int=null;saveTimerState()}
+function startTimerInterval(){if(timer.int)clearInterval(timer.int);timer.int=setInterval(timerTick,1000)}
+function timerTick(){
+  timer.left--;
+  var el=document.getElementById("timer-num");if(el)el.textContent=fmtTimer();
+  if(timer.left%5===0)saveTimerState();
+  if(timer.left<=0)finishTimerCycle();
+}
+function finishTimerCycle(){
+  var wasFocus=timer.mode==="focus",focusMin=timer.preset;
+  stopTimer();
+  if(wasFocus){
+    day(todayISO()).focus+=focusMin;
+    state.focusCycles=(state.focusCycles||0)+1;
+    timer.cycleInSet=(timer.cycleInSet||0)+1;
+    var longBreak=timer.cycleInSet>=4;
+    var breakMin=longBreak?15:5;
+    if(longBreak)timer.cycleInSet=0;
+    timer.mode="break";timer.preset=breakMin;timer.left=breakMin*60;
+    save();saveTimerState();
+    toast("⏱ Foco concluído! +"+focusMin+" min no seu dia. Pausa "+(longBreak?"longa":"curta")+" de "+breakMin+" min — toque em Começar quando estiver pronto.");
+  }else{
+    timer.mode="focus";timer.preset=25;timer.left=25*60;
+    saveTimerState();
+    toast("☕ Pausa encerrada. Bora pro próximo foco?");
+  }
+  rerenderKeepScroll();
+}
 function toggleTimer(){
   if(timer.running){stopTimer();rerenderKeepScroll();return}
-  timer.running=true;
-  timer.int=setInterval(function(){timer.left--;
-    var el=document.getElementById("timer-num");if(el)el.textContent=fmtTimer();
-    if(timer.left<=0){stopTimer();day(ui.date).focus+=timer.preset;state.focusCycles=(state.focusCycles||0)+1;save();timer.left=timer.preset*60;
-      toast("⏱ Foco concluído! +"+timer.preset+" min somados no seu dia.");rerenderKeepScroll()}
-  },1000);
+  timer.running=true;timer.endsAt=Date.now()+timer.left*1000;startTimerInterval();saveTimerState();
   rerenderKeepScroll();
 }
 
 document.addEventListener("submit",function(ev){
   ev.preventDefault();
   var f=ev.target;
-  if(f.id==="task-form"){var input=document.getElementById("task-input");var text=input.value.trim();if(!text)return;
+  if(f.id==="task-form"){var input=document.getElementById("task-input");var raw=input.value.trim();if(!raw)return;
+    var parsed=parseTaskText(raw);
     var when=document.getElementById("task-date").value||ui.date;
-    day(when).tasks.push({id:uid(),text:text,prio:document.getElementById("task-prio").value,
-      duration:parseInt(document.getElementById("task-duration").value,10)||0,done:false,subs:[]});
+    var durEl=document.getElementById("task-duration");
+    var timeEl=document.getElementById("task-time");
+    day(when).tasks.push({id:uid(),text:parsed.text||raw,prio:document.getElementById("task-prio").value,
+      duration:parsed.duration||(parseInt(durEl.value,10)||0),
+      time:parsed.time||(timeEl?timeEl.value:""),project:parsed.project||"",done:false,subs:[]});
     rerenderKeepScroll();
     if(when!==ui.date)toast("Tarefa agendada pra "+fmtDate(when)+" 📅");
     var ni=document.getElementById("task-input");if(ni)ni.focus();return}
+  if(f.id==="week-goal-form"){var gi2=document.getElementById("week-goal-input");var gtext=gi2.value.trim();if(!gtext)return;
+    weekGoals().push({id:uid(),text:gtext,done:false});rerenderKeepScroll();return}
   if(f.dataset.subForm){var t=day(ui.date).tasks.find(function(x){return x.id===f.dataset.subForm});
     var val=new FormData(f).get("sub");if(t&&String(val).trim()){if(!t.subs)t.subs=[];
       t.subs.push({id:uid(),text:String(val).trim(),done:false});rerenderKeepScroll()}return}
@@ -1034,11 +1364,19 @@ document.addEventListener("change",function(ev){
   if(el.id==="reserve-goal"){state.reserve.goal=Math.max(0,parseFloat(el.value)||0);rerenderKeepScroll()}
   if(el.dataset&&el.dataset.review){if(!state.reviews[ui.month])state.reviews[ui.month]={good:"",bad:"",next:""};
     state.reviews[ui.month][el.dataset.review]=el.value;save();toast("Revisão salva ✓")}
+  if(el.dataset&&el.dataset.budgetCat){if(!state.budgets)state.budgets={};
+    state.budgets[el.dataset.budgetCat]=Math.max(0,parseFloat(el.value)||0);save();rerenderKeepScroll()}
+  if(el.id==="close-weight"){closeDraftFor(ui.date).weight=el.value}
+  if(el.id==="close-note"){closeDraftFor(ui.date).note=el.value}
+  if(el.id==="reminder-minutes"){if(!state.reminders)state.reminders={enabled:false,minutesBefore:10};
+    state.reminders.minutesBefore=parseInt(el.value,10)||10;save();rerenderKeepScroll()}
 });
 document.getElementById("btn-settings").addEventListener("click",openSettings);
 document.getElementById("btn-export").addEventListener("click",exportBackup);
 document.getElementById("btn-import").addEventListener("click",function(){document.getElementById("file-import").click()});
 document.getElementById("overlay").addEventListener("click",function(ev){if(ev.target===this)closeSheet()});
+restoreTimer();
+if(typeof setInterval==="function"){setInterval(checkReminders,30000);checkReminders()}
 render();
 </script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
