@@ -398,6 +398,15 @@ main{padding:30px 34px 90px;min-width:0}
    respiro, e o formulário com linhas de 36px (mínimo do código para
    botões) e gap menor — a linha Repetir/Adicionar sobe ~80px. */
 .card{padding:14px}main{padding-top:16px}.hero{margin-bottom:10px}.date-nav{gap:6px}.date-nav .btn.sm{padding:7px 9px}.date-nav input{width:152px;flex:none}#task-form{gap:6px}#task-form input,#task-form select{min-height:36px}}
+@media(min-width:901px){
+/* Hoje em duas colunas que se equilibram sozinhas: os cards fluem e
+   preenchem o espaço embaixo de Tarefas, sem buraco e sem esticar card. */
+.hoje-main{display:block;columns:2;column-gap:16px}
+.hoje-main>section{break-inside:avoid;margin-bottom:16px}
+.hoje-main>div{display:contents}
+.hoje-main>div>*{break-inside:avoid;margin-bottom:16px}
+.hoje-main .metrics{grid-template-columns:1fr 1fr}
+}
 </style>
 <script>
 /* Tema antes da primeira pintura: lê a escolha salva e marca no <html>
