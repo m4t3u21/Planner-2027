@@ -77,7 +77,7 @@ if (sandbox.PlannerSync) {
   check("isConfigured() é false com placeholders", PS.isConfigured() === false);
   check("status inicial é not-configured", PS.getStatus().status === "not-configured");
   check("syncBoxHTML menciona 'não configurada'", PS.syncBoxHTML().includes("não configurada"));
-  check("versionNoticeExtra() vazio sem login", PS.versionNoticeExtra() === "");
+  check("versionNoticeExtra removido junto com o aviso azul", typeof PS.versionNoticeExtra === "undefined");
   check("nenhum script do Firebase foi carregado (sem config)", scriptTagsCreated.length === 0);
   check("login() sem config só mostra toast, não quebra", (() => { try { PS.login(); return true; } catch (e) { return false; } })());
   check("onLocalSave() sem login não quebra nem agenda nada", (() => { try { PS.onLocalSave(); return true; } catch (e) { return false; } })());
@@ -122,7 +122,7 @@ console.log("== âncoras no snapshot base ==");
 [
   ["save() com localStorage.setItem(LS_KEY", 'localStorage.setItem(LS_KEY,JSON.stringify(state))'],
   ["<div class=\"side-foot\">", '<div class="side-foot">'],
-  ["simpleVersionNotice()", "function simpleVersionNotice(){"],
+  ["selo de sincronização na Hoje", 'id="sync-badge-hoje"'],
   ["openSettings() com Backup dos seus dados", "Backup dos seus dados</h3>"],
   ["fim do script principal (render(); + </script>)", "render();\n</script>"],
   ["mergeState(incoming)", "function mergeState(incoming){"],

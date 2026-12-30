@@ -70,9 +70,19 @@
   var lastAppliedRemoteAt = 0; // updatedAt (ms) do último snapshot aplicado
   var lastCloudStateJSON = ""; // JSON do último state vindo da nuvem
   var lastSentJSON = "";       // JSON do último state enviado à nuvem
-  var syncStatus = "not-configured"; // not-configured|logged-out|synced|syncing|offline|error
+  var syncStatus = "not-configured"; // not-configured|logged-out|synced|syncing|offline|error|awaiting-first-sync
   var syncError = "";
   var migrationDoneForUid = null;
+  var migrationDoneMem = {}; // decisão por UID (localStorage pode falhar)
+  var lastSyncedAt = 0;      // Date.now() da última confirmação da nuvem
+  var cloudHasDoc = false;   // já existe documento deste usuário na nuvem?
+  /* Consentimento para enviar: só vira true quando o usuário decidiu
+     (enviar, mesclar, usar nuvem, ou quando não havia nada a decidir) —
+     "Decidir depois" NÃO autoriza envio: sem isso, a primeira edição
+     depois do "depois" subiria tudo sozinha, furando a escolha dele. */
+  var cloudUploadAllowed = false;
+  var migrationResolved = false; // a migração terminou (qualquer decisão)?
+  var migrationPromise = null;   // migração em andamento (evita duplicar)
 
   /* ------------------------------------------------------------------ */
   /* 3. Utilitários pequenos                                              */
@@ -91,17 +101,42 @@
     });
   }
 
-  /* ID aleatório e estável por aparelho, para saber "quem" escreveu por
-     último (campo updatedByDevice). Não identifica a pessoa, só o aparelho. */
+  /* ID do aparelho: tenta o localStorage; se ele falhar (caso do Mateus),
+     usa um id em memória persistido no IndexedDB (idbPut/idbGet do
+     planner). Sem isso, todos os aparelhos sem localStorage viram
+     "dev-desconhecido" e passam a ignorar as escritas uns dos outros. */
+  var deviceIdMem = null;
+  var deviceIdEphemeral = false;
   function getDeviceId() {
+    if (deviceIdMem) return deviceIdMem;
     try {
       var id = localStorage.getItem(LS_DEVICE_KEY);
       if (!id) {
         id = "dev-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
         localStorage.setItem(LS_DEVICE_KEY, id);
       }
+      deviceIdMem = id; deviceIdEphemeral = false;
       return id;
-    } catch (e) { return "dev-desconhecido"; }
+    } catch (e) { /* localStorage indisponível: cai para o id efêmero abaixo */ }
+    deviceIdMem = "dev-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    deviceIdEphemeral = true;
+    if (typeof window.idbPut === "function") {
+      try { window.idbPut("device-id", deviceIdMem); } catch (e2) {}
+    }
+    return deviceIdMem;
+  }
+
+  function restoreDeviceIdFromIdb() {
+    if (typeof window.idbGet !== "function") return;
+    try {
+      window.idbGet("device-id").then(function (v) {
+        /* Só adota o id guardado se o atual for efêmero (ou não existir):
+           um id de localStorage válido nunca é trocado. */
+        if (v && typeof v === "string" && (deviceIdEphemeral || !deviceIdMem)) {
+          deviceIdMem = v; deviceIdEphemeral = false;
+        }
+      }).catch(function () {});
+    } catch (e) {}
   }
 
   function isMobile() {
@@ -190,6 +225,7 @@
     "synced": { label: "Sincronizado ✓", detail: "Seus dados estão salvos na nuvem e atualizam em todos os aparelhos." },
     "syncing": { label: "Sincronizando…", detail: "Enviando suas últimas mudanças para a nuvem." },
     "offline": { label: "Offline — sincroniza quando voltar", detail: "Sem internet agora. Tudo continua salvo neste aparelho e sobe sozinho quando voltar." },
+    "awaiting-first-sync": { label: "Logado — nada enviado ainda", detail: "Você entrou com o Google, mas ainda não há nada seu na nuvem. Toque em Enviar agora." },
     "error": { label: "Erro ao sincronizar", detail: "Não consegui falar com a nuvem. Seus dados continuam salvos neste aparelho." }
   };
 
@@ -251,6 +287,10 @@
     }
     currentUser = null;
     pendingLocal = false;
+    cloudHasDoc = false;
+    lastSyncedAt = 0;
+    cloudUploadAllowed = false;
+    migrationResolved = false;
     setStatus("logged-out");
     toast("Você saiu da sincronização. O planner continua salvo neste aparelho.");
     if (typeof window.render === "function") window.render();
@@ -282,8 +322,11 @@
   }
 
   /* Guarda uma cópia de segurança local ANTES de qualquer operação que
-     possa substituir dados (nuvem ou deste aparelho). */
+     possa substituir dados (nuvem ou deste aparelho). Tenta o
+     localStorage e, se ele falhar, o IndexedDB (idbPutState do planner
+     guarda o state atual — que é o dado a preservar aqui). */
   function backupLocal(reason) {
+    var ok = false;
     try {
       localStorage.setItem(LS_CLOUD_BACKUP_KEY, JSON.stringify({
         app: (typeof window.APP_ID !== "undefined" ? window.APP_ID : "planner-2027"),
@@ -292,9 +335,15 @@
         reason: reason,
         state: window.state
       }));
-      return true;
-    } catch (e) { return false; }
+      ok = true;
+    } catch (e) { ok = false; }
+    if (typeof window.idbPutState === "function") {
+      try { window.idbPutState(); } catch (e2) {}
+    }
+    return ok;
   }
+
+  function markSynced() { lastSyncedAt = Date.now(); }
 
   /* ------------------------------------------------------------------ */
   /* 9. O planner tem dados locais? (para decidir a migração)             */
@@ -305,7 +354,21 @@
   function hasLocalData(st) {
     if (!st || typeof st !== "object") return false;
     if (st.name) return true;
-    if (Object.keys(st.days || {}).length) return true;
+    /* Um dia só conta como "dados" se tiver conteúdo de verdade: o
+       render da Hoje cria a entrada do dia atual vazia (água 0, sem
+       tarefas) só por exibir a tela — sem este filtro, todo usuário novo
+       cairia no diálogo de "enviar dados" sem ter nada para enviar, e
+       o download automático da nuvem nunca aconteceria. */
+    var days = st.days || {};
+    var dayKeys = Object.keys(days);
+    for (var i = 0; i < dayKeys.length; i++) {
+      var d = days[dayKeys[i]] || {};
+      if ((d.tasks || []).length) return true;
+      if ((d.habitsDone || []).length) return true;
+      if (d.water || d.sleep || d.protein || d.focus || d.pages) return true;
+      if (d.workout) return true;
+      if (d.close) return true;
+    }
     if ((st.goals || []).length) return true;
     if ((st.finance || []).length) return true;
     if (st.alcoholFree) return true;
@@ -337,13 +400,27 @@
 
   function migrationKey(uid) { return LS_MIGRATED_PREFIX + uid; }
 
-  function migrationAlreadyDone(uid) {
-    try { return localStorage.getItem(migrationKey(uid)) === "1"; } catch (e) { return false; }
+  /* Decisão guardada: "1" (legado, de quando só havia flag), "upload",
+     "merge", "use-cloud", "later", "create-empty", "download-cloud" ou
+     "nothing". null = nunca decidiu. */
+  function storedMigrationDecision(uid) {
+    if (migrationDoneMem[uid]) return migrationDoneMem[uid];
+    try { var v = localStorage.getItem(migrationKey(uid)); if (v) return v; } catch (e) {}
+    return null;
   }
 
-  function markMigrationDone(uid) {
+  function migrationAlreadyDone(uid) {
+    return storedMigrationDecision(uid) !== null;
+  }
+
+  function markMigrationDone(uid, decision) {
     migrationDoneForUid = uid;
-    try { localStorage.setItem(migrationKey(uid), "1"); } catch (e) {}
+    var d = decision || "1";
+    migrationDoneMem[uid] = d;
+    try { localStorage.setItem(migrationKey(uid), d); } catch (e) {}
+    if (typeof window.idbPut === "function") {
+      try { window.idbPut(migrationKey(uid), d); } catch (e2) {}
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -353,6 +430,8 @@
     currentUser = user || null;
     stopListening();
     pendingLocal = false;
+    cloudUploadAllowed = false;
+    migrationResolved = false;
     if (!user) { setStatus("logged-out"); updateSyncUI(); return; }
     setStatus("syncing");
     updateSyncUI();
@@ -362,20 +441,54 @@
       .catch(function () { startListening(); }); // mesmo com erro, escuta
   }
 
+  /* Uma migração por vez: chamadas repetidas (login + voltar online)
+     devolvem a mesma promise em vez de abrir o diálogo duas vezes. */
   function migrateIfNeeded() {
+    if (migrationPromise) return migrationPromise;
+    migrationPromise = doMigrate().then(function (v) { migrationPromise = null; return v; },
+      function (e) { migrationPromise = null; throw e; });
+    return migrationPromise;
+  }
+
+  function doMigrate() {
     var ref = docRef();
     if (!ref) return Promise.resolve();
-    if (migrationAlreadyDone(currentUser.uid)) return Promise.resolve();
-    return ref.get().then(function (snap) {
+    if (migrationAlreadyDone(currentUser.uid)) {
+      /* Decisão de uma sessão anterior: só "later" segue sem autorizar
+         envio automático (o usuário ainda não decidiu). */
+      cloudUploadAllowed = storedMigrationDecision(currentUser.uid) !== "later";
+      migrationResolved = true;
+      return Promise.resolve();
+    }
+    /* Com o localStorage quebrado a flag some a cada recarregada e o
+       diálogo voltaria sempre: confere o IndexedDB antes de perguntar. */
+    var checkIdb = (typeof window.idbGet === "function")
+      ? window.idbGet(migrationKey(currentUser.uid)).then(function (v) {
+          if (v) { migrationDoneMem[currentUser.uid] = v; return v; }
+          return null;
+        }).catch(function () { return null; })
+      : Promise.resolve(null);
+    return checkIdb.then(function (storedDecision) {
+      if (storedDecision) {
+        cloudUploadAllowed = storedDecision !== "later";
+        migrationResolved = true;
+        return;
+      }
+      return ref.get().then(function (snap) {
       var cloudDoc = snap.exists ? snap.data() : null;
+      if (snap.exists) cloudHasDoc = true;
       var decision = decideMigration(hasLocalData(window.state), cloudDoc);
       if (decision === "create-empty" || decision === "nothing") {
-        markMigrationDone(currentUser.uid);
+        markMigrationDone(currentUser.uid, decision);
+        cloudUploadAllowed = true;
+        migrationResolved = true;
         return;
       }
       if (decision === "download-cloud") {
         applyRemoteState(cloudDoc.state, cloudDoc);
-        markMigrationDone(currentUser.uid);
+        markMigrationDone(currentUser.uid, decision);
+        cloudUploadAllowed = true;
+        migrationResolved = true;
         toast("Seus dados da nuvem foram carregados ✓");
         return;
       }
@@ -384,15 +497,19 @@
          real só começa depois (onAuthChanged chama startListening no
          .then — e openMigrationDialog resolve a promise ao decidir). */
       return new Promise(function (resolve) {
-        openMigrationDialog(decision, cloudDoc, function () {
-          markMigrationDone(currentUser.uid);
+        openMigrationDialog(decision, cloudDoc, function (d) {
+          markMigrationDone(currentUser.uid, d || "1");
+          cloudUploadAllowed = (d !== "later");
+          migrationResolved = true;
           resolve();
         });
       });
-    }).catch(function () {
+      }).catch(function () {
       /* Sem rede na primeira entrada: não trava nada. A migração será
-         tentada de novo no próximo login; a escuta cobre o resto. */
+         tentada de novo no próximo login (ou quando voltar online);
+         a escuta cobre o resto. */
       return;
+      });
     });
   }
 
@@ -402,11 +519,17 @@
     backupLocal("antes-usar-nuvem");
     applyRemoteState(cloudDoc.state, cloudDoc);
     toast("Usando os dados da nuvem ✓ (seus dados de antes ficaram guardados neste aparelho)");
-    if (done) done();
+    if (done) done("use-cloud");
   }
 
   function migrationMerge(cloudDoc, done) {
     backupLocal("antes-mesclar-nuvem");
+    /* Mesclar É consentimento para sincronizar: autoriza o envio ANTES
+       de salvar, senão o save() daqui não marcaria nada como pendente e
+       o snapshot inicial da escuta (que começa logo depois, com o
+       documento antigo da nuvem) sobrescreveria o resultado mesclado. */
+    cloudUploadAllowed = true;
+    migrationResolved = true;
     if (typeof window.mergeState === "function") {
       applyingRemote = true;
       try { window.mergeState(cloudDoc.state || {}); } finally { applyingRemote = false; }
@@ -421,19 +544,21 @@
       migrationUseCloud(cloudDoc, done);
       return;
     }
-    if (done) done();
+    if (done) done("merge");
   }
 
   function migrationUploadLocal(done) {
     backupLocal("antes-enviar-local");
     writeCloudDoc().then(function () {
       try { lastSentJSON = JSON.stringify(window.state); } catch (e) {}
+      cloudHasDoc = true;
+      markSynced();
       setStatus("synced");
       toast("Seus dados deste aparelho foram enviados para a nuvem ✓");
-      if (done) done();
+      if (done) done("upload");
     }).catch(function () {
       setStatus("error", "Não consegui enviar seus dados. Tente de novo.");
-      if (done) done();
+      if (done) done("upload");
     });
   }
 
@@ -445,7 +570,18 @@
     if (!ref) return;
     stopListening();
     unsubscribeSnapshot = ref.onSnapshot(function (snap) {
-      if (!snap.exists) return; // documento ainda não existe: nada a aplicar
+      if (!snap.exists) {
+        /* Sem documento na nuvem: antes o código retornava sem mudar o
+           status e ele ficava preso em "Sincronizando…" para sempre
+           (caso de quem fechou o diálogo de migração com "Decidir
+           depois"). Agora o status reflete a realidade: logado, mas
+           nada enviado — com botão "Enviar agora". */
+        cloudHasDoc = false;
+        if (pendingLocal) { scheduleCloudSave(); return; }
+        setStatus("awaiting-first-sync");
+        return;
+      }
+      cloudHasDoc = true;
       var data = snap.data() || {};
       if (!data.state || typeof data.state !== "object") return;
       /* Mudança feita por ESTE aparelho (eco do nosso próprio envio):
@@ -456,6 +592,7 @@
         if (data.updatedAt && data.updatedAt.toMillis) {
           lastAppliedRemoteAt = data.updatedAt.toMillis();
         }
+        markSynced();
         setStatus(pendingLocal ? "syncing" : "synced");
         return;
       }
@@ -506,6 +643,11 @@
     } finally {
       applyingRemote = false;
     }
+    cloudHasDoc = true;
+    markSynced();
+    /* Dado vindo da nuvem: a sincronização está valendo. */
+    cloudUploadAllowed = true;
+    migrationResolved = true;
     setStatus("synced");
   }
 
@@ -517,6 +659,13 @@
   function onLocalSave() {
     if (applyingRemote) return;      // dado remoto sendo aplicado: não é edição
     if (!currentUser || !db) return; // sem login: planner segue 100% local
+    if (!cloudUploadAllowed) return; // migração pendente ou "Decidir depois": nada sobe sozinho
+    /* Planner vazio e sem documento na nuvem: não há nada para enviar —
+       sem isso, o primeiro render depois do login criaria um documento
+       vazio e o status pularia de "nada enviado ainda" para "sincronizado"
+       sem nenhuma edição. Se já existe documento, o vazio propaga (ex.:
+       o usuário apagou tudo de propósito). */
+    if (!cloudHasDoc && !hasLocalData(window.state)) return;
     /* render() chama save() a cada render, mesmo sem mudança. Sem este
        guarda, cada render viraria uma escrita na nuvem. Só agenda envio
        quando o conteúdo realmente mudou desde o último envio. */
@@ -543,6 +692,12 @@
     writeCloudDoc().then(function () {
       pendingLocal = false;
       try { lastSentJSON = JSON.stringify(window.state); } catch (e) {}
+      cloudHasDoc = true;
+      markSynced();
+      /* Envio explícito ("Enviar agora" ou edição após consentimento):
+         a sincronização está valendo daqui em diante. */
+      cloudUploadAllowed = true;
+      migrationResolved = true;
       setStatus("synced");
     }).catch(function () {
       setStatus(navigator.onLine === false ? "offline" : "error",
@@ -610,7 +765,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* 14. UI — caixa na sidebar + bloco em Ajustes + aviso de versão       */
+  /* 14. UI — caixa na sidebar + selo na Hoje + bloco em Ajustes        */
   /* ------------------------------------------------------------------ */
   function userLabel() {
     if (!currentUser) return "";
@@ -625,9 +780,37 @@
   function statusLine() {
     var t = currentStatusText();
     var dot = syncStatus === "synced" ? "🟢" : syncStatus === "syncing" ? "🔄" :
-      syncStatus === "offline" ? "📴" : syncStatus === "error" ? "🔴" : "⚪";
+      syncStatus === "offline" ? "📴" : syncStatus === "error" ? "🔴" :
+      syncStatus === "awaiting-first-sync" ? "☁️" : "⚪";
     return '<div class="small" style="line-height:1.35">' + dot + " <b>" + esc(t.label) + "</b><br>" +
       '<span class="muted">' + esc(t.detail) + "</span></div>";
+  }
+
+  function fmtSyncTime(ts) {
+    try { return new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); }
+    catch (e) { return ""; }
+  }
+
+  /* Selo de sincronização da tela Hoje: fica sempre visível no celular
+     (a #sync-box da sidebar some em telas ≤900px) e mostra e-mail e hora
+     da última sincronização. É redesenhado a cada updateSyncUI e a cada
+     render() do planner, então não some ao navegar. */
+  function syncBadgeHTML() {
+    if (!isConfigured()) return "";
+    if (!currentUser) {
+      return '<div class="sync-badge"><span>☁️ <b>Sincronização desligada</b> · entre com o Google pra ver o planner em todos os aparelhos</span>' +
+        '<button class="btn sm" data-act="sync-login">Entrar com Google</button></div>';
+    }
+    var t = currentStatusText();
+    var dot = syncStatus === "synced" ? "🟢" : syncStatus === "syncing" ? "🔄" :
+      syncStatus === "offline" ? "📴" : syncStatus === "error" ? "🔴" : "☁️";
+    var last = lastSyncedAt ? " · última sync " + fmtSyncTime(lastSyncedAt) : "";
+    var send = (pendingLocal || syncStatus === "awaiting-first-sync")
+      ? '<button class="btn sm" data-act="sync-send-now">Enviar agora</button>' : "";
+    return '<div class="sync-badge"><span>' + dot + " <b>" + esc(t.label) + "</b> · " +
+      esc(currentUser.email || userLabel()) + esc(last) + "</span>" +
+      '<span style="display:flex;gap:6px;flex-wrap:wrap">' + send +
+      '<button class="btn sm" data-act="sync-logout">Sair</button></span></div>';
   }
 
   /* HTML da caixa de sincronização (sidebar e Ajustes usam o mesmo). */
@@ -649,7 +832,7 @@
       statusLine() +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="btn sm" data-act="sync-logout">Sair</button>' +
-      (pendingLocal ? '<button class="btn sm" data-act="sync-send-now">Enviar agora</button>' : "") +
+      ((pendingLocal || syncStatus === "awaiting-first-sync") ? '<button class="btn sm" data-act="sync-send-now">Enviar agora</button>' : "") +
       "</div></div>";
   }
 
@@ -665,18 +848,13 @@
       foot.insertBefore(box, foot.firstChild);
     }
     box.innerHTML = syncBoxHTML();
+    /* Selo da tela Hoje (some em telas pequenas se não for redesenhado
+       aqui — o render() do planner recria o main). */
+    var badge = $("sync-badge-hoje");
+    if (badge) badge.innerHTML = syncBadgeHTML();
     /* Mantém o bloco de Ajustes atualizado se ele estiver aberto. */
     var settingsBox = $("sync-settings-box");
     if (settingsBox) settingsBox.innerHTML = syncBoxHTML();
-  }
-
-  /* Trecho extra para simpleVersionNotice(): a integração concatena o
-     retorno desta função ao aviso quando a sincronização estiver ativa. */
-  function versionNoticeExtra() {
-    if (!isConfigured() || !currentUser) return "";
-    var t = currentStatusText();
-    return " <b>Sincronização ligada</b> (" + esc(t.label) + ") como " + esc(userLabel()) +
-      " — o que muda aqui aparece nos seus outros aparelhos.";
   }
 
   /* ------------------------------------------------------------------ */
@@ -717,8 +895,8 @@
          e sem envio não há o que subir. O planner segue local. */
       closeSheetIfOpen();
       var m4 = pendingMigration; pendingMigration = null;
-      if (m4 && currentUser) markMigrationDone(currentUser.uid);
-      if (m4 && m4.done) m4.done();
+      if (m4 && currentUser) markMigrationDone(currentUser.uid, "later");
+      if (m4 && m4.done) m4.done("later");
       toast("Tudo bem — seus dados continuam só neste aparelho por enquanto.");
     }
   });
@@ -730,8 +908,9 @@
 
   /* Online/offline do navegador: reflete no status e retoma o envio. */
   window.addEventListener("online", function () {
+    if (currentUser && !migrationResolved) { migrateIfNeeded(); return; }
     if (currentUser && pendingLocal) { setStatus("syncing"); scheduleCloudSave(); }
-    else if (currentUser) { setStatus("synced"); }
+    else if (currentUser) { setStatus(cloudHasDoc ? "synced" : "awaiting-first-sync"); }
     updateSyncUI();
   });
   window.addEventListener("offline", function () {
@@ -743,6 +922,7 @@
   /* 16. Inicialização                                                     */
   /* ------------------------------------------------------------------ */
   function init() {
+    restoreDeviceIdFromIdb();
     getDeviceId();
     updateSyncUI(); // mostra a caixa mesmo sem configuração
     if (isConfigured()) { initFirebase().then(function () { updateSyncUI(); }); }
@@ -764,8 +944,8 @@
     isConfigured: isConfigured,
     getStatus: currentStatusText,
     syncBoxHTML: syncBoxHTML,
+    syncBadgeHTML: syncBadgeHTML,
     updateSyncUI: updateSyncUI,
-    versionNoticeExtra: versionNoticeExtra,
     getCurrentUser: function () { return currentUser; },
     /* Só para testes (ver TEST_PLAN.md) — não usar no planner. */
     _internals: {

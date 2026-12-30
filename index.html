@@ -233,6 +233,9 @@ main{padding:30px 34px 90px;min-width:0}
 .save-error button{background:#fff;color:#b42318;border:0;border-radius:8px;padding:6px 10px;font-weight:800;flex:none}
 .save-error button.dismiss{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.65)}
 .notice{background:var(--blue-soft);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:.9rem;margin-bottom:16px;line-height:1.45}
+.sync-badge{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px 14px;font-size:.88rem;margin-bottom:16px;box-shadow:var(--shadow);line-height:1.4}
+.sync-badge:empty{display:none}
+.sync-badge>span{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .overdue{border-color:var(--amber);border-width:2px;margin-bottom:16px}
 .overdue-row{display:flex;align-items:center;gap:8px;padding:10px 4px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .overdue-row:last-of-type{border-bottom:0}
@@ -360,22 +363,54 @@ function idbGetState(){
     });
   }).catch(function(){return null});
 }
+/* Reserva genérica chave→valor no mesmo banco (usada pelo timer, pelo
+   backup de importação, pelo id do aparelho e pela flag de migração da
+   sincronização — tudo o que o localStorage quebrado não consegue guardar). */
+function idbPut(key,val){
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve){
+      try{
+        var tx=db.transaction("backups","readwrite");
+        var put=tx.objectStore("backups").put({savedAt:new Date().toISOString(),value:val},key);
+        var done=false;
+        var ok=function(){if(!done){done=true;resolve(true)}};
+        put.onsuccess=ok;tx.oncomplete=ok;
+        put.onerror=function(){resolve(false)};tx.onerror=function(){resolve(false)};
+      }catch(e){resolve(false)}
+    });
+  }).catch(function(){return false});
+}
+function idbGet(key){
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve){
+      try{
+        var req=db.transaction("backups","readonly").objectStore("backups").get(key);
+        req.onsuccess=function(){var v=req.result;resolve(v&&("value" in v)?v.value:null)};
+        req.onerror=function(){resolve(null)};
+      }catch(e){resolve(null)}
+    });
+  }).catch(function(){return null});
+}
 function idbBackup(){
   /* Cópia de segurança em segundo plano, com debounce, sem travar a tela. */
   if(idbFlushPending)return;
   idbFlushPending=true;
   setTimeout(function(){idbFlushPending=false;idbPutState();},500);
 }
+function notifyLocalSave(){try{if(window.PlannerSync)PlannerSync.onLocalSave()}catch(e){}}
 function save(){
   var lsOk=false;
   try{localStorage.setItem(LS_KEY,JSON.stringify(state));lsOk=true;
-    if(window.PlannerSync)PlannerSync.onLocalSave();
     if(saveFailed){saveFailed=false;hideSaveError()}
   }catch(e){lsOk=false}
-  if(lsOk){idbBackup();return}
+  if(lsOk){idbBackup();notifyLocalSave();return}
   /* localStorage indisponível (é o caso do Mateus): o IndexedDB vira o
      armazenamento de verdade. O banner vermelho só aparece se ele
-     também falhar — aí nada conseguiu guardar os dados. */
+     também falhar — aí nada conseguiu guardar os dados.
+     O envio para a nuvem NÃO depende do localStorage: o gancho dispara
+     aqui também, com o state em memória, senão o status ficaria preso
+     em "Sincronizando…" para sempre. */
+  notifyLocalSave();
   if(idbFlushPending)return;
   idbFlushPending=true;
   setTimeout(function(){
@@ -456,21 +491,46 @@ var ui={view:"hoje",date:todayISO(),weekOffset:0,month:todayISO().slice(0,7),fin
 /* Pomodoro de verdade: persiste em localStorage, então sobrevive ao recarregar.
    mode "focus" (15/25/50 min) ou "break" (pausa curta 5 min; longa 15 min a cada 4 ciclos). */
 var LS_TIMER_KEY="planner-2027-timer-v1";
+var IDB_TIMER_KEY="timer";
 var timer={preset:25,left:25*60,running:false,int:null,mode:"focus",cycleInSet:0,endsAt:0};
+function timerPayload(){
+  return {preset:timer.preset,left:timer.left,running:timer.running,
+    mode:timer.mode,cycleInSet:timer.cycleInSet,endsAt:timer.endsAt||0};
+}
 function saveTimerState(){
-  try{localStorage.setItem(LS_TIMER_KEY,JSON.stringify({preset:timer.preset,left:timer.left,
-    running:timer.running,mode:timer.mode,cycleInSet:timer.cycleInSet,endsAt:timer.endsAt||0}))}catch(e){}
+  /* Tenta o localStorage; se ele falhar (caso do Mateus), o IndexedDB
+     guarda o timer — o ciclo não se perde ao recarregar. */
+  var payload=timerPayload(),lsOk=false;
+  try{localStorage.setItem(LS_TIMER_KEY,JSON.stringify(payload));lsOk=true}catch(e){lsOk=false}
+  if(!lsOk&&typeof idbPut==="function"){try{idbPut(IDB_TIMER_KEY,payload)}catch(e){}}
+}
+function applyTimerState(t){
+  if(!t||typeof t!=="object")return false;
+  timer.preset=t.preset||25;timer.mode=t.mode==="break"?"break":"focus";timer.cycleInSet=t.cycleInSet||0;
+  if(t.running&&t.endsAt){
+    var remain=Math.ceil((t.endsAt-Date.now())/1000);
+    if(remain<=0){timer.left=0;timer.running=false;timer.endsAt=0;finishTimerCycle();return true}
+    timer.left=remain;timer.running=true;timer.endsAt=t.endsAt;startTimerInterval();
+  }else{timer.left=typeof t.left==="number"?Math.max(0,t.left):timer.preset*60;timer.running=false;timer.endsAt=0}
+  return true;
 }
 function restoreTimer(){
-  try{var raw=localStorage.getItem(LS_TIMER_KEY);if(!raw)return;
-    var t=JSON.parse(raw);if(!t||typeof t!=="object")return;
-    timer.preset=t.preset||25;timer.mode=t.mode==="break"?"break":"focus";timer.cycleInSet=t.cycleInSet||0;
-    if(t.running&&t.endsAt){
-      var remain=Math.ceil((t.endsAt-Date.now())/1000);
-      if(remain<=0){timer.left=0;timer.running=false;timer.endsAt=0;finishTimerCycle();return}
-      timer.left=remain;timer.running=true;timer.endsAt=t.endsAt;startTimerInterval();
-    }else{timer.left=typeof t.left==="number"?Math.max(0,t.left):timer.preset*60;timer.running=false;timer.endsAt=0}
-  }catch(e){}
+  var raw=null,lsOk=false;
+  try{raw=localStorage.getItem(LS_TIMER_KEY);lsOk=true}catch(e){lsOk=false}
+  if(lsOk&&raw){
+    try{var t=JSON.parse(raw);if(t&&typeof t==="object"){applyTimerState(t);return}}catch(e){}
+  }
+  /* Sem dado (ou sem acesso) no localStorage: tenta o IndexedDB. */
+  if(typeof idbGet==="function"){
+    try{idbGet(IDB_TIMER_KEY).then(function(t){
+      if(t&&typeof t==="object"){
+        var had=timer.left;
+        applyTimerState(t);
+        var el=document.getElementById("timer-num");
+        if(el&&timer.left!==had)el.textContent=fmtTimer();
+      }
+    }).catch(function(){})}catch(e){}
+  }
 }
 ui.expanded={};
 ui.overduePage=0;
@@ -522,13 +582,6 @@ function renderNav(){
 }
 
 /* ============ HOJE ============ */
-function simpleVersionNotice(){
-  return '<div class="notice">✅ <b>Versão do link, completa.</b> '+
-  'Ela tem as mesmas funções do Planner do Muse — matriz de Eisenhower, objetivos da semana, captura rápida, aviso de dia cheio, Pomodoro com pausas, fechar o dia e orçamento por categoria — e mais: <b>subtarefas, lembretes na hora da tarefa e login com Google</b>. '+
-  'Quando você está logado, seus dados ficam na sua conta Google e aparecem em todos os seus aparelhos; sem login, ficam só neste navegador, neste aparelho. '+
-  'Para levar seus dados para outro aparelho sem login, use <b>Exportar backup</b> e <b>Importar backup</b> em Ajustes.'+
-  (window.PlannerSync?PlannerSync.versionNoticeExtra():"")+'</div>';
-}
 function overduePanel(){
   var items=overdueItems(),total=items.length,html="";
   if(total){
@@ -582,7 +635,7 @@ function viewHoje(){
   '<div class="ring-wrap"><svg class="ring" viewBox="0 0 128 128"><circle class="track" cx="64" cy="64" r="52"/>'+
   '<circle class="fill" cx="64" cy="64" r="52" stroke-dasharray="'+circ+'" stroke-dashoffset="'+(circ*(1-sc/100))+'"/></svg>'+
   '<div class="ring-num">'+sc+'%</div><div class="ring-lab">placar do dia</div></div></div>'+
-  simpleVersionNotice()+
+  '<div id="sync-badge-hoje"></div>'+
   overduePanel()+
   (hasImportBackup()?'<div style="margin-bottom:16px"><button class="btn" data-act="undo-import">↩ Desfazer importação</button></div>':"")+
 
@@ -1106,7 +1159,6 @@ function openSettings(){
   '<div id="sync-settings-box" style="margin-bottom:16px">'+(window.PlannerSync?PlannerSync.syncBoxHTML():"")+'</div>'+
   '<hr style="border:0;border-top:1px solid var(--line);margin:20px 0">'+
   '<h3 style="margin-bottom:8px">Backup dos seus dados</h3>'+
-  simpleVersionNotice()+
   '<p class="small muted" style="margin-bottom:12px">Quando você está logado com Google, seus dados ficam na sua conta e sincronizam entre aparelhos. Sem login, ficam salvos automaticamente neste navegador, neste aparelho — cada pessoa que abrir o link vê só o planner dela. Exporte um arquivo pra levar tudo pra outro aparelho ou guardar uma cópia. Antes de importar, seus dados atuais são guardados numa cópia de segurança e dá pra desfazer a importação depois.</p>'+
   '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="export">Exportar backup</button>'+
   '<button class="btn" data-act="import">Importar backup</button>'+undoBtn+
@@ -1126,8 +1178,10 @@ function exportBackup(){
 }
 function validateBackup(data){
   if(!data||typeof data!=="object")return {ok:false,error:"Esse arquivo não é um backup válido do planner."};
-  if(data.app!==APP_ID)return {ok:false,error:"Esse arquivo não é um backup do Planner 2027 (falta o identificador do app)."};
-  if(typeof data.formatVersion!=="number"||data.formatVersion<1)return {ok:false,error:"Esse backup não tem versão de formato — não dá pra importar com segurança. Exporte um backup novo e tente de novo."};
+  /* Backups antigos (formatVersion 1) podem não trazer o campo "app":
+     eles continuam válidos — só rejeita quando o app está presente e é outro. */
+  if(data.app&&data.app!==APP_ID)return {ok:false,error:"Esse arquivo não é um backup do Planner 2027 (falta o identificador do app)."};
+  if(data.formatVersion!=null&&(typeof data.formatVersion!=="number"||data.formatVersion<1))return {ok:false,error:"Esse backup não tem versão de formato — não dá pra importar com segurança. Exporte um backup novo e tente de novo."};
   if(!data.days||typeof data.days!=="object"||!Array.isArray(data.habits))return {ok:false,error:"Esse arquivo não tem os dados do planner (dias e hábitos)."};
   return {ok:true};
 }
@@ -1167,12 +1221,30 @@ function openImportConfirm(data,counts){
   '<button class="btn ghost" data-act="import-cancel">Cancelar</button></div>';
   document.getElementById("overlay").classList.add("on");
 }
+var importBackupMem=null; /* cópia de segurança pré-importação quando o localStorage falha */
+function loadImportBackupMem(){
+  if(typeof idbGet!=="function")return;
+  try{idbGet("import-backup").then(function(v){
+    if(v&&v.app===APP_ID&&v.state){
+      var had=!!importBackupMem;
+      importBackupMem=v;
+      /* Se o botão de desfazer não estava na tela porque o LS falhou,
+         ele aparece sem o usuário precisar recarregar. */
+      if(!had&&ui.view==="hoje"&&!document.querySelector('[data-act="undo-import"]'))rerenderKeepScroll();
+    }
+  }).catch(function(){})}catch(e){}
+}
 function backupBeforeImport(){
-  try{localStorage.setItem(LS_IMPORT_BACKUP_KEY,JSON.stringify(
-    {app:APP_ID,formatVersion:FORMAT_VERSION,savedAt:new Date().toISOString(),reason:"antes-importacao",state:state}));
+  var payload={app:APP_ID,formatVersion:FORMAT_VERSION,savedAt:new Date().toISOString(),reason:"antes-importacao",state:state};
+  try{localStorage.setItem(LS_IMPORT_BACKUP_KEY,JSON.stringify(payload));
   }catch(e){/* se não couber, a importação segue mas sem desfazer — avisado no toast */}
+  /* Reserva no IndexedDB: com o localStorage quebrado, o desfazer some
+     junto — aqui ele sobrevive. */
+  importBackupMem=payload;
+  if(typeof idbPut==="function"){try{idbPut("import-backup",payload)}catch(e){}}
 }
 function hasImportBackup(){
+  if(importBackupMem)return true;
   try{var raw=localStorage.getItem(LS_IMPORT_BACKUP_KEY);if(!raw)return false;
     var bak=JSON.parse(raw);return !!(bak&&bak.app===APP_ID&&bak.state);
   }catch(e){return false}
@@ -1229,13 +1301,17 @@ function doImport(mode){
   toast(mode==="replace"?"Backup importado ✓ (tudo substituído — dá pra desfazer)":"Backup mesclado ✓ Nada do que já existia foi apagado.");
 }
 function undoImport(){
-  var raw;try{raw=localStorage.getItem(LS_IMPORT_BACKUP_KEY)}catch(e){}
-  if(!raw){toast("Não há importação para desfazer.");return}
-  var bak;try{bak=JSON.parse(raw)}catch(e){toast("A cópia guardada antes da importação está corrompida.");return}
-  if(!bak||bak.app!==APP_ID||!bak.state||typeof bak.state!=="object"){
+  var raw=null,bak=null;
+  try{raw=localStorage.getItem(LS_IMPORT_BACKUP_KEY)}catch(e){}
+  if(raw){try{bak=JSON.parse(raw)}catch(e){bak=null}}
+  if(!bak&&importBackupMem)bak=importBackupMem;
+  if(!bak){toast("Não há importação para desfazer.");return}
+  if(bak.app!==APP_ID||!bak.state||typeof bak.state!=="object"){
     toast("A cópia guardada antes da importação não é válida.");return}
   state=Object.assign(freshState(),bak.state);
   try{localStorage.removeItem(LS_IMPORT_BACKUP_KEY)}catch(e){}
+  if(typeof idbPut==="function"){try{idbPut("import-backup",null)}catch(e){}}
+  importBackupMem=null;
   save();render();toast("Importação desfeita ✓ Seus dados de antes voltaram.");
 }
 
@@ -1245,6 +1321,9 @@ function render(){
   var views={hoje:viewHoje,semana:viewSemana,habitos:viewHabitos,metas:viewMetas,financas:viewFinancas,mes:viewMes};
   document.getElementById("main").innerHTML='<div class="view on">'+views[ui.view]()+"</div>";
   document.getElementById("brand-sub").textContent=state.name?("planner de "+state.name):"seu ano, um dia de cada vez";
+  /* O render recria o main e apagaria o selo de sincronização da Hoje:
+     redesenha-o (e a caixa da sidebar) logo depois. */
+  if(window.PlannerSync&&PlannerSync.updateSyncUI){try{PlannerSync.updateSyncUI()}catch(e){}}
   window.scrollTo(0,0);
 }
 function rerenderKeepScroll(){var y=window.scrollY;render();window.scrollTo(0,y)}
@@ -1440,6 +1519,7 @@ document.getElementById("overlay").addEventListener("click",function(ev){if(ev.t
    primeiro save() apagaria o estado guardado lá. */
 function boot(){
   restoreTimer();
+  loadImportBackupMem();
   if(typeof setInterval==="function"){setInterval(checkReminders,30000);checkReminders()}
   render();
 }
