@@ -1124,7 +1124,7 @@
       d.persistence === "session" ? "Sessão só nesta aba — fechou, sai" :
       d.persistence === "memoria" ? "Sessão só na memória desta aba — feche a aba e terá que entrar de novo" :
       d.persistence === "indisponivel" ? "Sem armazenamento para guardar a sessão neste navegador" : "";
-    var html = '<div class="small" style="border-top:1px solid var(--line);padding-top:8px;margin-top:4px;line-height:1.45">' +
+    var html = '<div class="small" style="border-top:1px solid var(--line);padding-top:8px;margin-top:4px;line-height:1.45;overflow-wrap:anywhere;min-width:0">' +
       "<b>Diagnóstico do login</b><br>Última tentativa: " + esc(when) + " · " + esc(resultTxt);
     if (d.error) html += '<br><span style="color:var(--grena)">' + esc(d.error) + "</span>";
     if (pers) html += '<br><span class="muted">' + esc(pers) + "</span>";
@@ -1187,8 +1187,8 @@
     }
     return '<div style="display:flex;flex-direction:column;gap:8px">' +
       '<div style="display:flex;align-items:center;gap:8px">' + userPhoto() +
-      '<div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-      esc(userLabel()) + '</b><span class="small muted">' + esc(currentUser.email || "") + "</span></div></div>" +
+      '<div style="min-width:0;flex:1"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+      esc(userLabel()) + '</b><span class="small muted" title="' + esc(currentUser.email || "") + '" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%">' + esc(currentUser.email || "") + "</span></div></div>" +
       statusLine() +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="btn sm" data-act="sync-logout">Sair</button>' +
